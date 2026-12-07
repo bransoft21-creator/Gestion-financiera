@@ -1,10 +1,10 @@
-import { DebtStatus, HouseholdKind, HouseholdMemberStatus } from "@prisma/client";
-import { argentinaMonthKey, argentinaDayMonthYear } from "@/lib/dates";
+import { DebtStatus } from "@prisma/client";
+import { argentinaMonthKey } from "@/lib/dates";
 import { prisma } from "../../lib/prisma";
 import { assertHouseholdAccess } from "./households";
 
 export type CommitmentStatus = "PAID" | "PENDING" | "OVERDUE";
-export type CommitmentKind = "recurring" | "debt" | "household_recurring";
+export type CommitmentKind = "recurring" | "debt";
 
 export type CommitmentItem = {
   id: string;
@@ -21,7 +21,6 @@ export type CommitmentItem = {
   debtId?: string;
   debtType?: string;
   debtOutstandingAmount?: number;
-  householdPaymentId?: string;
 };
 
 export type CommitmentsSummary = {
@@ -55,7 +54,6 @@ export async function getCommitments(
   const monthEnd = new Date(Date.UTC(year, month, 1));
   const now = new Date();
   const currentMonthKey = argentinaMonthKey(now);
-  const { day: todayDay } = argentinaDayMonthYear(now);
 
   const items: CommitmentItem[] = [];
 
@@ -167,64 +165,6 @@ export async function getCommitments(
       debtType: d.type,
       debtOutstandingAmount: Number(d.outstandingAmount),
     });
-  }
-
-  // 3. Shared household recurring payments (if the user belongs to one)
-  const sharedHousehold = await prisma.household.findFirst({
-    where: {
-      kind: HouseholdKind.HOUSEHOLD,
-      deletedAt: null,
-      members: {
-        some: { userProfileId, status: HouseholdMemberStatus.ACTIVE, deletedAt: null },
-      },
-    },
-    select: { id: true },
-  });
-
-  if (sharedHousehold) {
-    const householdPayments = await prisma.householdRecurringPayment.findMany({
-      where: { householdId: sharedHousehold.id, isActive: true, deletedAt: null },
-      orderBy: [{ dueDay: "asc" }, { createdAt: "asc" }],
-      select: {
-        id: true,
-        name: true,
-        currency: true,
-        estimatedAmount: true,
-        dueDay: true,
-        category: { select: { id: true, name: true, color: true } },
-        occurrences: {
-          where: { monthKey: resolvedMonthKey },
-          take: 1,
-          select: { status: true, finalAmount: true },
-        },
-      },
-    });
-
-    for (const p of householdPayments) {
-      const occurrence = p.occurrences[0] ?? null;
-      let status: CommitmentStatus;
-      if (occurrence?.status === "PAID") {
-        status = "PAID";
-      } else {
-        const isOverdue =
-          resolvedMonthKey < currentMonthKey ||
-          (resolvedMonthKey === currentMonthKey && todayDay > p.dueDay);
-        status = isOverdue ? "OVERDUE" : "PENDING";
-      }
-      items.push({
-        id: `household-${p.id}`,
-        kind: "household_recurring",
-        name: p.name,
-        currency: p.currency,
-        amount: occurrence?.finalAmount ? Number(occurrence.finalAmount) : Number(p.estimatedAmount),
-        dueDay: p.dueDay,
-        dueDate: null,
-        status,
-        category: p.category ?? null,
-        account: null,
-        householdPaymentId: p.id,
-      });
-    }
   }
 
   items.sort((a, b) => {

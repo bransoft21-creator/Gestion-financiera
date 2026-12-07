@@ -1,8 +1,8 @@
+import { archivedHouseholdResponse } from "@/server/api/archived-household";
 import { NextRequest } from "next/server";
-import { created, handleApiError, ok } from "@/server/api/http";
+import { handleApiError, ok } from "@/server/api/http";
 import { getCurrentUser } from "@/server/auth/current-user";
-import { createExternalParticipantSchema } from "@/server/schemas/households";
-import { createExternalParticipant, listExternalParticipants } from "@/server/services/households";
+import { listExternalParticipants } from "@/server/services/households";
 
 export const runtime = "nodejs";
 
@@ -17,13 +17,4 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
-  try {
-    const { userProfile } = await getCurrentUser();
-    const input = createExternalParticipantSchema.parse(await request.json());
-    const participant = await createExternalParticipant(userProfile.id, input);
-    return created(participant);
-  } catch (error) {
-    return handleApiError(error);
-  }
-}
+export const POST = archivedHouseholdResponse;

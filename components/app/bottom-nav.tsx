@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { Fragment } from "react";
 import { usePathname } from "next/navigation";
 import type { MouseEvent } from "react";
 import { useState } from "react";
-import { LogOut, Menu, X } from "lucide-react";
+import { LogOut, Menu, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { navItems } from "./nav-items";
 import { LogoutDialog } from "./logout-dialog";
@@ -51,6 +52,8 @@ export function BottomNav({ awareness, copilotEnabled, hasSharedHousehold }: { a
 
       <div
         data-bottom-drawer
+        inert={!moreOpen}
+        aria-hidden={!moreOpen}
         className={cn(
           "fixed inset-x-0 z-[130] max-h-[82vh] overflow-y-auto rounded-t-[28px] border-t border-border transition-transform duration-300 ease-out lg:hidden",
           moreOpen ? "translate-y-0" : "translate-y-full",
@@ -96,7 +99,6 @@ export function BottomNav({ awareness, copilotEnabled, hasSharedHousehold }: { a
                         onClick={() => setMoreOpen(false)}
                         className={cn(
                           "flex h-12 items-center gap-3 rounded-2xl px-4 text-[14px] font-medium transition-all duration-150",
-                          item.featured && !isActive && "bg-primary/[0.06] text-foreground",
                           isActive
                             ? "border border-border bg-muted/70 text-primary"
                             : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",
@@ -127,6 +129,7 @@ export function BottomNav({ awareness, copilotEnabled, hasSharedHousehold }: { a
       </div>
 
       <nav
+        aria-label="Navegación principal"
         data-bottom-nav
         data-tutorial="nav-mobile"
         className="fixed inset-x-0 bottom-0 z-[120] border-t border-border transition-all duration-300 ease-out lg:hidden"
@@ -142,36 +145,49 @@ export function BottomNav({ awareness, copilotEnabled, hasSharedHousehold }: { a
             const Icon = item.icon;
             const signal = item.awarenessTarget ? awareness?.signals[item.awarenessTarget] : undefined;
             return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={(event) => handleBottomNavClick(event, item.href)}
-                className={cn(
-                  "relative flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1.5 transition-all duration-200 active:scale-95",
-                  item.featured && !isActive && "text-foreground",
-                  isActive ? "text-primary" : "text-muted-foreground active:text-foreground",
+              <Fragment key={item.href}>
+                {item.href === "/accounts" && (
+                  <Link
+                    href="/transactions?new=1"
+                    className="v2-focus-ring flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-2xl text-foreground"
+                  >
+                    <span className="flex h-8 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+                      <Plus className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <span className="text-[10px] font-semibold">Registrar</span>
+                  </Link>
                 )}
-              >
-                {isActive && (
-                  <span className="absolute inset-x-2 top-0 h-[2px] rounded-b-full bg-primary/70 transition-all duration-200" />
-                )}
-                <span className="relative">
-                  <Icon className="h-6 w-6" aria-hidden="true" />
-                  <AwarenessDot signal={signal} />
-                </span>
-                <span className={cn(
-                  "max-w-full truncate text-[10px] font-medium transition-colors duration-200",
-                  isActive ? "text-primary/80" : "",
-                )}>
-                  {item.shortLabel}
-                </span>
-              </Link>
+                <Link
+                  href={item.href}
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={(event) => handleBottomNavClick(event, item.href)}
+                  className={cn(
+                    "relative flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1.5 transition-all duration-200 active:scale-95",
+                    isActive ? "text-primary" : "text-muted-foreground active:text-foreground",
+                  )}
+                >
+                  {isActive && (
+                    <span className="absolute inset-x-2 top-0 h-[2px] rounded-b-full bg-primary/70 transition-all duration-200" />
+                  )}
+                  <span className="relative">
+                    <Icon className="h-6 w-6" aria-hidden="true" />
+                    <AwarenessDot signal={signal} />
+                  </span>
+                  <span className={cn(
+                    "max-w-full truncate text-[10px] font-medium transition-colors duration-200",
+                    isActive ? "text-primary/80" : "",
+                  )}>
+                    {item.shortLabel}
+                  </span>
+                </Link>
+              </Fragment>
             );
           })}
 
           <button
             type="button"
             onClick={() => setMoreOpen(true)}
+            aria-expanded={moreOpen}
             className={cn(
               "relative flex flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1.5 transition-all duration-200 active:scale-95",
               isMoreActive || moreOpen ? "text-primary" : "text-muted-foreground active:text-foreground",

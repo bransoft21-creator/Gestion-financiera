@@ -46,6 +46,51 @@ export async function assertCollaborativeHouseholdAccess(userProfileId: string, 
   return membership;
 }
 
+export async function listSharedHouseholdHistory(userProfileId: string) {
+  return prisma.household.findMany({
+    where: {
+      kind: HouseholdKind.HOUSEHOLD,
+      deletedAt: null,
+      members: {
+        some: { userProfileId, status: HouseholdMemberStatus.ACTIVE, deletedAt: null },
+      },
+    },
+    orderBy: { name: "asc" },
+    select: {
+      id: true,
+      name: true,
+      sharedTransactions: {
+        where: { transaction: { deletedAt: null, status: { not: "CANCELED" } } },
+        orderBy: { transaction: { occurredAt: "desc" } },
+        select: {
+          id: true,
+          participants: { select: { userId: true, externalParticipantId: true, amount: true, percentage: true, status: true } },
+          transaction: { select: { id: true, description: true, occurredAt: true, currency: true, amount: true, userShareAmount: true, createdById: true } },
+        },
+      },
+      recurringPayments: {
+        where: { deletedAt: null },
+        orderBy: { name: "asc" },
+        select: {
+          id: true,
+          name: true,
+          currency: true,
+          estimatedAmount: true,
+          dueDay: true,
+          occurrences: {
+            orderBy: { monthKey: "desc" },
+            select: { id: true, monthKey: true, status: true, paidAt: true, finalAmount: true, sharedTransactionId: true },
+          },
+        },
+      },
+      settlements: {
+        orderBy: { createdAt: "desc" },
+        select: { id: true, createdAt: true, amount: true, notes: true },
+      },
+    },
+  });
+}
+
 export async function listHouseholds(userProfileId: string) {
   return prisma.household.findMany({
     where: {

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ActionButton } from "@/components/ui-v2/action-button";
 import { PremiumCard, PremiumCardContent, PremiumCardHeader } from "@/components/ui-v2/premium-card";
 import { Input } from "@/components/ui/input";
+import { expenseScopeOptions, type ExpenseScope } from "@/lib/expense-scope";
 import { cn } from "@/lib/utils";
 import { compactSelectClass, expenseTypeLabels, paymentMethodLabels, transactionTypeLabels, transactionTypes } from "./constants";
 import { Field } from "./field";
@@ -28,6 +29,7 @@ export function TransactionFilters({
   onSearchChange,
   onFiltersChange,
   onQuickTypeChange,
+  onScopeChange,
   onToggleFilters,
   onSubmit,
   onClearFilters,
@@ -44,6 +46,7 @@ export function TransactionFilters({
   onSearchChange: (value: string) => void;
   onFiltersChange: (filters: Filters) => void;
   onQuickTypeChange: (type: string) => void;
+  onScopeChange: (scope: ExpenseScope | "") => void;
   onToggleFilters: () => void;
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
   onClearFilters: () => void;
@@ -56,7 +59,22 @@ export function TransactionFilters({
         "bg-muted/[0.06] p-3.5 sm:p-4",
         isFiltersOpen && "border-b border-border/60",
       )}>
-        {/* Quick type chips */}
+        <div role="group" aria-label="Ámbito de los gastos" className="mb-3 grid grid-cols-3 gap-1 rounded-xl bg-muted/55 p-1">
+          {expenseScopeOptions.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filters.scope === value}
+              onClick={() => onScopeChange(value)}
+              className={cn(
+                "v2-focus-ring rounded-lg px-2 py-2 text-xs font-semibold",
+                filters.scope === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div className="mb-2.5 flex min-w-0 gap-1.5 overflow-x-auto pb-0.5">
           {QUICK_TYPES.map(({ value, label }) => (
             <button
@@ -87,7 +105,7 @@ export function TransactionFilters({
           </div>
           <div className={cn(
             "grid min-w-0 gap-2",
-            onPayCreditCard ? "grid-cols-3" : "grid-cols-2",
+            onPayCreditCard ? "grid-cols-4" : "grid-cols-3",
             "sm:flex sm:shrink-0 sm:items-center",
           )}>
             <ActionButton
@@ -102,7 +120,7 @@ export function TransactionFilters({
               <span className="min-w-0 truncate">{activeFilterCount > 0 ? `${activeFilterCount}` : "Filtros"}</span>
               <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition ${isFiltersOpen ? "rotate-180" : ""}`} aria-hidden="true" />
             </ActionButton>
-            <ActionButton asChild variant="quiet" size="sm" className="hidden min-w-0 px-2 sm:flex sm:px-3">
+            <ActionButton asChild variant="quiet" size="sm" className="min-w-0 px-2 sm:px-3">
               <Link href="/smart-import">
                 <ScanLine className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="min-w-0 truncate">Importar</span>

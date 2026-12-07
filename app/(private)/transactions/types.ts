@@ -1,3 +1,5 @@
+import type { ExpenseScope } from "@/lib/expense-scope";
+
 export type TransactionType =
   | "INCOME"
   | "EXPENSE"
@@ -16,7 +18,6 @@ export type TransactionStatus = "PENDING" | "CONFIRMED" | "CANCELED";
 export type ExpenseType = "FIXED" | "VARIABLE" | "EXTRAORDINARY";
 export type TransactionOrigin = "MANUAL" | "CARD_SUMMARY" | "BANK" | "MERCADO_PAGO";
 export type PaymentMethod = "CASH" | "DEBIT" | "CREDIT" | "TRANSFER";
-export type SplitMode = "EQUAL" | "PERCENTAGE" | "CUSTOM_AMOUNT";
 
 export type AccountOption = {
   id: string;
@@ -80,28 +81,15 @@ export type TransactionItem = {
   } | null;
 };
 
-export type SharedHouseholdOption = {
-  id: string;
-  name: string;
-  avatar: string | null;
-  members: Array<{
-    userProfileId: string;
-    userProfile: {
-      fullName: string | null;
-      email: string;
-    };
-  }>;
-};
-
 export type TransactionsClientProps = {
   householdId: string;
   accounts: AccountOption[];
   categories: CategoryOption[];
-  sharedHouseholds: SharedHouseholdOption[];
   defaultCurrency?: CurrencyCode;
 };
 
 export type Filters = {
+  scope: ExpenseScope | "";
   type: string;
   accountId: string;
   categoryId: string;

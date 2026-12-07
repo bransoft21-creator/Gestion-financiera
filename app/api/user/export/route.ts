@@ -1,3 +1,4 @@
+import { listSharedHouseholdHistory } from "@/server/services/households";
 import { handleApiError } from "../../../../server/api/http";
 import { getCurrentUser } from "../../../../server/auth/current-user";
 import { prisma } from "../../../../lib/prisma";
@@ -203,6 +204,7 @@ export async function GET(request: Request) {
       });
     }
 
+    const sharedHouseholdHistory = await listSharedHouseholdHistory(userProfile.id);
     const exportData = {
       metadata,
       exportedAt,
@@ -224,6 +226,7 @@ export async function GET(request: Request) {
       recurringExpenses: normalizedRecurringExpenses,
       householdPayments: normalizedHouseholdPayments,
       settlements: normalizedSettlements,
+      sharedHouseholdHistory,
       activityItems,
     };
 

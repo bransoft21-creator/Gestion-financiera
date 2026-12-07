@@ -56,7 +56,7 @@ export async function ensureDefaultAccount(householdId: string, userProfileId: s
 export async function getTransactionWorkspace(userProfileId: string) {
   const household = await getPrimaryHousehold(userProfileId);
 
-  const [accounts, categories, sharedHouseholds] = await Promise.all([
+  const [accounts, categories] = await Promise.all([
     prisma.account.findMany({
       where: {
         householdId: household.id,
@@ -75,33 +75,6 @@ export async function getTransactionWorkspace(userProfileId: string) {
       orderBy: [{ type: "asc" }, { name: "asc" }],
       select: { id: true, name: true, type: true },
     }),
-    prisma.household.findMany({
-      where: {
-        kind: HouseholdKind.HOUSEHOLD,
-        deletedAt: null,
-        members: {
-          some: {
-            userProfileId,
-            status: HouseholdMemberStatus.ACTIVE,
-            deletedAt: null,
-          },
-        },
-      },
-      orderBy: { createdAt: "asc" },
-      select: {
-        id: true,
-        name: true,
-        avatar: true,
-        members: {
-          where: { status: HouseholdMemberStatus.ACTIVE, deletedAt: null },
-          orderBy: { joinedAt: "asc" },
-          select: {
-            userProfileId: true,
-            userProfile: { select: { fullName: true, email: true } },
-          },
-        },
-      },
-    }),
   ]);
 
   const serializeAccounts = (raw: typeof accounts) =>
@@ -114,10 +87,10 @@ export async function getTransactionWorkspace(userProfileId: string) {
       orderBy: { name: "asc" },
       select: { id: true, name: true, type: true, currency: true, currentBalance: true },
     });
-    return { household, accounts: serializeAccounts(defaultAccounts), categories, sharedHouseholds };
+    return { household, accounts: serializeAccounts(defaultAccounts), categories };
   }
 
-  return { household, accounts: serializeAccounts(accounts), categories, sharedHouseholds };
+  return { household, accounts: serializeAccounts(accounts), categories };
 }
 
 export async function getCategoryWorkspace(userProfileId: string) {

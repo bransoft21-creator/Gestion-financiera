@@ -22,10 +22,14 @@ function TxIcon({ type }: { type: TxType }) {
 
 export function RecentTransactions({
   transactions,
+  emptyTitle,
 }: {
   transactions: DashboardSummary["latestTransactions"];
+  emptyTitle?: string;
 }) {
   if (!transactions.length) {
+    if (emptyTitle) return <p className="py-4 text-sm text-muted-foreground">{emptyTitle}.</p>;
+
     return (
       <EmptyState
         icon={ReceiptText}

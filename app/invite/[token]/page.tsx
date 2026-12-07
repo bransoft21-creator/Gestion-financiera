@@ -1,36 +1,11 @@
-import { redirect } from "next/navigation";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { InviteClient } from "./invite-client";
+import Link from "next/link";
 
-type InvitePageProps = {
-  params: Promise<{ token: string }>;
-};
-
-export default async function InvitePage({ params }: InvitePageProps) {
-  const { token } = await params;
-  const supabase = await createSupabaseServerClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    redirect(`/login?next=/invite/${encodeURIComponent(token)}`);
-  }
-
+export default function InvitePage() {
   return (
-    <main className="min-h-dvh bg-background px-4 py-8 text-foreground sm:px-6">
-      <div className="mx-auto flex min-h-[calc(100dvh-4rem)] w-full max-w-md items-center">
-        <Card className="w-full">
-          <CardHeader>
-            <CardTitle>Invitación a hogar</CardTitle>
-            <CardDescription>Revisá el espacio compartido y aceptá explícitamente.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <InviteClient token={token} />
-          </CardContent>
-        </Card>
-      </div>
+    <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 p-6">
+      <h1 className="text-2xl font-semibold">Invitación archivada</h1>
+      <p className="text-sm text-muted-foreground">Meridian es de uso personal.</p>
+      <Link href="/login" className="w-fit text-sm font-semibold text-primary underline">Ir al inicio de sesión</Link>
     </main>
   );
 }

@@ -1,5 +1,6 @@
 import { AccountType, CardStatementStatus, DebtStatus, DebtType, HouseholdKind, HouseholdMemberStatus, Prisma, TransactionStatus, TransactionType } from "@prisma/client";
 import { argentinaMonthKey, nextArgentinaDayStart } from "@/lib/dates";
+import { getExpenseCategoryScopes, type ExpenseScope } from "@/lib/expense-scope";
 import { prisma } from "../../lib/prisma";
 import { ApiError, FieldApiError, ForbiddenError, NotFoundError } from "../api/errors";
 import type {
@@ -42,6 +43,10 @@ export async function createTransaction(
 
       return existing;
     }
+  }
+
+  if (input.sharedHouseholdId !== undefined || input.splitConfig !== undefined) {
+    throw new ApiError(410, "La gestión de hogares compartidos está archivada.");
   }
 
   // Cross-field business rules (schema covers the simple cases; service covers
@@ -147,20 +152,6 @@ export async function createTransaction(
         });
       }
 
-      if (input.sharedHouseholdId) {
-        const { userShare } = await createSharedTransaction(tx, {
-          householdId: input.sharedHouseholdId,
-          transactionId: transaction.id,
-          paidByUserId: userProfileId,
-          amount: transaction.amount,
-          splitConfig: input.splitConfig,
-        });
-        await tx.transaction.update({
-          where: { id: transaction.id },
-          data: { isHouseholdPayment: true, userShareAmount: userShare },
-        });
-      }
-
       // When the user marks a transaction as recurring and it has a category,
       // auto-create a RecurringExpenseOccurrence so the recurring expense is
       // excluded from upcomingObligations in the dashboard. This prevents the
@@ -212,8 +203,8 @@ export async function listTransactions(
   const where: Prisma.TransactionWhereInput = {
     householdId: input.householdId,
     accountId: input.accountId,
-    categoryId: input.categoryId,
-    type: input.type,
+    categoryId: await getCategoryFilter(input.householdId, input.categoryId, input.scope),
+    type: input.scope ? TransactionType.EXPENSE : input.type,
     status: input.status ?? { not: TransactionStatus.CANCELED },
     expenseType: input.expenseType,
     paymentMethod: input.paymentMethod,
@@ -287,6 +278,9 @@ export async function updateTransaction(
   input: UpdateTransactionInput,
 ) {
   await assertHouseholdAccess(userProfileId, input.householdId);
+  if (input.sharedHouseholdId !== undefined || input.splitConfig !== undefined) {
+    throw new ApiError(410, "La gestión de hogares compartidos está archivada.");
+  }
   await assertTransactionReferencesBelongToHousehold(input.householdId, input);
 
   return prisma.$transaction(async (tx) => {
@@ -421,50 +415,16 @@ export async function updateTransaction(
 
     await applyAccountLinkedDebtCharge(tx, updated.accountId, updated.type, updated.status, updated.amount, 1);
 
-    // Resolve the shared-household state before and after the update.
-    const prevSharedHouseholdId = current.sharedTransaction?.householdId ?? null;
-    const nextSharedHouseholdId =
-      input.sharedHouseholdId !== undefined ? input.sharedHouseholdId : prevSharedHouseholdId;
-
-    // Sharing is only valid for non-canceled EXPENSE transactions.
-    const effectiveNextSharedHouseholdId =
-      nextSharedHouseholdId &&
-      updated.type === TransactionType.EXPENSE &&
-      updated.status !== TransactionStatus.CANCELED
-        ? nextSharedHouseholdId
-        : null;
-
-    const wasShared = Boolean(prevSharedHouseholdId);
-    const willBeShared = Boolean(effectiveNextSharedHouseholdId);
-    const householdChanged = prevSharedHouseholdId !== effectiveNextSharedHouseholdId;
-
-    if (wasShared && (!willBeShared || householdChanged)) {
-      // Case D/E: user unmarked hogar, or type changed to non-EXPENSE, or household switched.
-      await removeSharedTransactionForTransaction(tx, transactionId);
-      if (!willBeShared) {
+    if (current.sharedTransaction) {
+      if (updated.type !== TransactionType.EXPENSE || updated.status === TransactionStatus.CANCELED) {
+        await removeSharedTransactionForTransaction(tx, transactionId);
         await tx.transaction.update({
-          where: { id: transactionId },
+          where: { id: updated.id },
           data: { isHouseholdPayment: false, userShareAmount: null },
         });
+      } else if (!updated.amount.equals(current.amount)) {
+        await syncSharedTransactionAfterUpdate(tx, updated);
       }
-    }
-
-    if (willBeShared && (!wasShared || householdChanged)) {
-      // Case B: newly marked as shared (or household changed) — create SharedTransaction.
-      const { userShare } = await createSharedTransaction(tx, {
-        householdId: effectiveNextSharedHouseholdId!,
-        transactionId: updated.id,
-        paidByUserId: userProfileId,
-        amount: updated.amount,
-        splitConfig: input.splitConfig,
-      });
-      await tx.transaction.update({
-        where: { id: updated.id },
-        data: { isHouseholdPayment: true, userShareAmount: userShare },
-      });
-    } else if (wasShared && willBeShared && !householdChanged) {
-      // Case C: already shared, recalculate participant amounts.
-      await syncSharedTransactionAfterUpdate(tx, updated);
     }
 
     return updated;
@@ -586,9 +546,11 @@ export async function exportTransactions(
     where: {
       householdId: input.householdId,
       accountId: input.accountId,
-      categoryId: input.categoryId,
-      type: input.type,
+      categoryId: await getCategoryFilter(input.householdId, input.categoryId, input.scope),
+      type: input.scope ? TransactionType.EXPENSE : input.type,
       status: input.status ?? { not: TransactionStatus.CANCELED },
+      expenseType: input.expenseType,
+      paymentMethod: input.paymentMethod,
       deletedAt: null,
       occurredAt: {
         gte: input.from,
@@ -606,6 +568,17 @@ export async function exportTransactions(
     include: transactionInclude,
     orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
   });
+}
+
+async function getCategoryFilter(householdId: string, categoryId?: string, scope?: ExpenseScope) {
+  if (!scope) return categoryId;
+
+  const categories = await prisma.category.findMany({
+    where: { householdId, type: "EXPENSE", deletedAt: null },
+    select: { id: true, name: true, parentId: true },
+  });
+  const scopes = getExpenseCategoryScopes(categories);
+  return { in: [...scopes].filter(([id, value]) => value === scope && (!categoryId || id === categoryId)).map(([id]) => id) };
 }
 
 export async function deleteTransaction(
@@ -796,117 +769,6 @@ async function assertTransactionReferencesBelongToHousehold(
   if (input.investmentTransactionId && !investmentTransaction) {
     throw new ForbiddenError("Investment transaction does not belong to this household");
   }
-}
-
-async function createSharedTransaction(
-  tx: Prisma.TransactionClient,
-  input: {
-    householdId: string;
-    transactionId: string;
-    paidByUserId: string;
-    amount: Prisma.Decimal;
-    splitConfig?: {
-      mode: "EQUAL" | "PERCENTAGE" | "CUSTOM_AMOUNT";
-      participants?: Array<{ userId?: string; externalParticipantId?: string; value: number }>;
-    } | null;
-  },
-) {
-  const household = await tx.household.findFirst({
-    where: {
-      id: input.householdId,
-      kind: HouseholdKind.HOUSEHOLD,
-      deletedAt: null,
-      members: {
-        some: {
-          userProfileId: input.paidByUserId,
-          status: HouseholdMemberStatus.ACTIVE,
-          deletedAt: null,
-        },
-      },
-    },
-    select: {
-      id: true,
-      members: {
-        where: { status: HouseholdMemberStatus.ACTIVE, deletedAt: null },
-        select: { userProfileId: true },
-        orderBy: { joinedAt: "asc" },
-      },
-      externalParticipants: {
-        where: { deletedAt: null },
-        select: { id: true },
-      },
-    },
-  });
-
-  if (!household) throw new ForbiddenError("No tenés acceso a ese hogar compartido.");
-
-  const activeUserIds = new Set(household.members.map((m) => m.userProfileId));
-  const externalIds = new Set(household.externalParticipants.map((e) => e.id));
-  const totalParticipants = household.members.length + household.externalParticipants.length;
-  if (totalParticipants < 2) throw new ApiError(400, "Invitá o agregá otra persona antes de compartir gastos.");
-
-  const mode = input.splitConfig?.mode ?? "EQUAL";
-
-  type ParticipantData = { userId?: string; externalParticipantId?: string; amount: Prisma.Decimal; percentage: Prisma.Decimal | null };
-  let participants: ParticipantData[];
-
-  if (mode === "PERCENTAGE" && input.splitConfig?.participants?.length) {
-    for (const p of input.splitConfig.participants) {
-      if (p.userId && !activeUserIds.has(p.userId)) throw new ApiError(400, "Uno de los participantes no pertenece al hogar.");
-      if (p.externalParticipantId && !externalIds.has(p.externalParticipantId)) throw new ApiError(400, "Uno de los participantes externos no pertenece al hogar.");
-    }
-    const sum = input.splitConfig.participants.reduce((acc, p) => acc + p.value, 0);
-    if (Math.abs(sum - 100) > 0.5) throw new FieldApiError(400, "Los porcentajes deben sumar 100%.", { splitConfig: "Los porcentajes deben sumar 100%." });
-    participants = input.splitConfig.participants.map((p) => ({
-      userId: p.userId,
-      externalParticipantId: p.externalParticipantId,
-      percentage: new Prisma.Decimal(p.value),
-      amount: input.amount.mul(p.value).div(100).toDecimalPlaces(2),
-    }));
-  } else if (mode === "CUSTOM_AMOUNT" && input.splitConfig?.participants?.length) {
-    for (const p of input.splitConfig.participants) {
-      if (p.userId && !activeUserIds.has(p.userId)) throw new ApiError(400, "Uno de los participantes no pertenece al hogar.");
-      if (p.externalParticipantId && !externalIds.has(p.externalParticipantId)) throw new ApiError(400, "Uno de los participantes externos no pertenece al hogar.");
-    }
-    const sum = input.splitConfig.participants.reduce((acc, p) => acc + p.value, 0);
-    if (Math.abs(sum - Number(input.amount)) > 0.5) throw new FieldApiError(400, "Los montos deben sumar el total del gasto.", { splitConfig: "Los montos deben sumar el total del gasto." });
-    participants = input.splitConfig.participants.map((p) => ({
-      userId: p.userId,
-      externalParticipantId: p.externalParticipantId,
-      percentage: null,
-      amount: new Prisma.Decimal(p.value).toDecimalPlaces(2),
-    }));
-  } else {
-    // EQUAL: split among all active members + external participants
-    const allParticipantIds: ParticipantData[] = [
-      ...household.members.map((m) => ({ userId: m.userProfileId, externalParticipantId: undefined, amount: new Prisma.Decimal(0), percentage: null })),
-      ...household.externalParticipants.map((e) => ({ userId: undefined, externalParticipantId: e.id, amount: new Prisma.Decimal(0), percentage: null })),
-    ];
-    const share = input.amount.div(allParticipantIds.length).toDecimalPlaces(2);
-    participants = allParticipantIds.map((p) => ({ ...p, amount: share }));
-  }
-
-  await tx.sharedTransaction.create({
-    data: {
-      householdId: input.householdId,
-      transactionId: input.transactionId,
-      paidByUserId: input.paidByUserId,
-      splitMode: mode,
-      participants: {
-        create: participants.map((p) => ({
-          userId: p.userId ?? null,
-          externalParticipantId: p.externalParticipantId ?? null,
-          amount: p.amount,
-          percentage: p.percentage,
-          status: "OPEN",
-        })),
-      },
-    },
-  });
-
-  const actorParticipant = participants.find((p) => p.userId === input.paidByUserId);
-  const userShare = actorParticipant?.amount ?? input.amount;
-  return { userShare };
 }
 
 async function syncSharedTransactionAfterUpdate(

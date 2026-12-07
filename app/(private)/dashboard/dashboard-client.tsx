@@ -34,7 +34,8 @@ import { GettingStartedCard } from "@/components/dashboard/getting-started-card"
 import { GoalsWidget } from "@/components/dashboard/goals-widget";
 import { NetWorthWidget } from "@/components/dashboard/net-worth-widget";
 import { ContextualEntryPoints } from "@/components/dashboard/contextual-entry-points";
-import { HouseholdWidget } from "@/components/dashboard/household-widget";
+import { UpcomingCommitments } from "@/components/dashboard/upcoming-commitments";
+import { expenseScopeOptions, type ExpenseScope } from "@/lib/expense-scope";
 import { ContextualEducationCard } from "@/components/education/contextual-education-card";
 import { getDashboardEducation } from "@/lib/finance/contextual-education";
 import {
@@ -43,6 +44,7 @@ import {
 } from "./utils";
 import type { DashboardSummary } from "./types";
 import { getPeriodStatus } from "@/lib/period-status";
+import { argentinaMonthParts } from "@/lib/dates";
 
 const ReportsClient = dynamic(
   () => import("@/app/(private)/reports/reports-client").then((m) => ({ default: m.ReportsClient })),
@@ -54,16 +56,18 @@ type DashboardTab = "month" | "history";
 /* ── Main component ──────────────────────────────────────────────────────── */
 
 export function DashboardClient({ householdId }: { householdId: string }) {
-  const now = new Date();
+  const { year: currentYear, month: currentMonth } = argentinaMonthParts(new Date());
   const [activeTab, setActiveTab] = useState<DashboardTab>("month");
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth() + 1);
+  const [expenseScope, setExpenseScope] = useState<ExpenseScope | "">("");
+  const [showAnalysis, setShowAnalysis] = useState(false);
+  const [year, setYear] = useState(currentYear);
+  const [month, setMonth] = useState(currentMonth);
   const { data: summary = null, isLoading, error: queryError } = useDashboardSummary(year, month);
   const error = queryError ? queryError.message : null;
   const [selectedExpenseCategoryPreference, setSelectedExpenseCategoryPreference] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
 
-  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1;
+  const isCurrentMonth = year === currentYear && month === currentMonth;
   const periodStatus = getPeriodStatus(year, month);
 
   useEffect(() => {
@@ -177,6 +181,40 @@ export function DashboardClient({ householdId }: { householdId: string }) {
         periodStatus={periodStatus}
       />
 
+      <div className="mb-5 grid gap-4 lg:grid-cols-2">
+        {isCurrentMonth && <UpcomingCommitments householdId={householdId} monthKey={selectedMonth} />}
+        <PremiumCard className={isCurrentMonth ? undefined : "lg:col-span-2"}>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 sm:px-5">
+            <h2 className="text-sm font-semibold">Movimientos recientes</h2>
+            <Link
+              href={`/transactions?${new URLSearchParams({ period: selectedMonth, ...(expenseScope ? { scope: expenseScope } : {}) })}`}
+              className="text-xs font-semibold text-primary"
+            >
+              Ver todos
+            </Link>
+          </div>
+          <div role="group" aria-label="Ámbito de los gastos recientes" className="mx-4 mt-3 flex gap-1 rounded-xl bg-muted/55 p-1 sm:mx-5">
+            {expenseScopeOptions.map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={expenseScope === value}
+                onClick={() => setExpenseScope(value)}
+                className={`v2-focus-ring flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold ${expenseScope === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <PremiumCardContent className="px-4 pb-3 pt-2 sm:px-5">
+            <RecentTransactions
+              transactions={expenseScope ? summary.recentExpensesByScope[expenseScope] : latestTransactions}
+              emptyTitle={expenseScope ? "No hay gastos de este ámbito en el mes" : undefined}
+            />
+          </PremiumCardContent>
+        </PremiumCard>
+      </div>
+
       <GettingStartedCard activation={summary.activation} />
 
       {/* Cierre de mes anterior — solo mes actual, primeros 10 días */}
@@ -187,9 +225,6 @@ export function DashboardClient({ householdId }: { householdId: string }) {
 
       {/* Patrimonio neto — snapshot de cuentas y pasivos */}
       {isCurrentMonth && <NetWorthWidget householdId={householdId} />}
-
-      {/* Hogar — widget no-intrusivo, solo informacional */}
-      {isCurrentMonth && <HouseholdWidget />}
 
       {/* Dinero en tránsito — solo si hay acuerdos activos */}
       {(interpersonalPosition.toReceive > 0 || interpersonalPosition.toPay > 0) && (
@@ -239,67 +274,54 @@ export function DashboardClient({ householdId }: { householdId: string }) {
         </Link>
       )}
 
-      {/* 2. Financial Copilot */}
-      <FinancialAiAnalysisCard month={selectedMonth} isCurrentMonth={isCurrentMonth} />
-
-      {/* 3. Distribución y consumo */}
-      <motion.div
-        variants={shouldReduceMotion ? undefined : sectionReveal}
-        initial={shouldReduceMotion ? false : "hidden"}
-        animate={shouldReduceMotion ? false : "visible"}
-        transition={{ delay: 0.08 }}
-        className="mb-5 space-y-5 sm:mb-8"
+      <Button
+        type="button"
+        variant="outline"
+        className="my-4"
+        aria-expanded={showAnalysis}
+        onClick={() => setShowAnalysis((open) => !open)}
       >
-        <ContextualEducationCard item={dashboardEducation} surface="dashboard" compact />
-        <div className="grid gap-5 lg:grid-cols-2">
-          <ExpenseTypeBreakdown
-            expensesByType={metrics.expensesByType}
-            total={metrics.expenses}
-            income={metrics.income}
-            fixedToIncomeRatio={metrics.fixedToIncomeRatio}
-            year={year}
-            month={month}
-            currency={metrics.currency}
-          />
-          <MonthProjection metrics={metrics} />
-        </div>
-        <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
-          <ExpenseCategoryExplorer
-            expensesByCategory={expensesByCategory}
-            selectedExpenseCategory={selectedExpenseCategory}
-            selectedExpenseCategoryId={selectedExpenseCategoryId}
-            totalExpenses={metrics.expenses}
-            currency={metrics.currency}
-            onSelectCategory={handleExpenseCategorySelect}
-          />
-          <MonthlySignals insights={insights} alerts={alerts} />
-        </div>
-      </motion.div>
+        {showAnalysis ? "Ocultar análisis del mes" : "Ver análisis del mes"}
+      </Button>
+      {showAnalysis && (
+        <div className="space-y-4">
+        <FinancialAiAnalysisCard month={selectedMonth} isCurrentMonth={isCurrentMonth} />
 
-      {/* 4. Movimientos recientes */}
-      <motion.div
-        variants={shouldReduceMotion ? undefined : sectionReveal}
-        initial={shouldReduceMotion ? false : "hidden"}
-        animate={shouldReduceMotion ? false : "visible"}
-        transition={{ delay: 0.14 }}
-      >
-        <PremiumCard>
-          <div className="flex items-center justify-between gap-3 px-5 pb-2 pt-5 sm:px-6 sm:pt-6">
-            <h3 className="text-sm font-semibold text-foreground">Movimientos recientes</h3>
-            <Button
-              asChild
-              size="sm"
-              variant="ghost"
-              className="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:bg-transparent hover:text-muted-foreground"
-            >
-              <Link href="/transactions">Ver todas →</Link>
-            </Button>
+        {/* 3. Distribución y consumo */}
+        <motion.div
+          variants={shouldReduceMotion ? undefined : sectionReveal}
+          initial={shouldReduceMotion ? false : "hidden"}
+          animate={shouldReduceMotion ? false : "visible"}
+          transition={{ delay: 0.08 }}
+          className="mb-5 space-y-5 sm:mb-8"
+        >
+          <ContextualEducationCard item={dashboardEducation} surface="dashboard" compact />
+          <div className="grid gap-5 lg:grid-cols-2">
+            <ExpenseTypeBreakdown
+              expensesByType={metrics.expensesByType}
+              total={metrics.expenses}
+              income={metrics.income}
+              fixedToIncomeRatio={metrics.fixedToIncomeRatio}
+              year={year}
+              month={month}
+              currency={metrics.currency}
+            />
+            <MonthProjection metrics={metrics} />
           </div>
-          <PremiumCardContent>
-            <RecentTransactions transactions={latestTransactions} />
-          </PremiumCardContent>
-        </PremiumCard>
-      </motion.div>
+          <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
+            <ExpenseCategoryExplorer
+              expensesByCategory={expensesByCategory}
+              selectedExpenseCategory={selectedExpenseCategory}
+              selectedExpenseCategoryId={selectedExpenseCategoryId}
+              totalExpenses={metrics.expenses}
+              currency={metrics.currency}
+              onSelectCategory={handleExpenseCategorySelect}
+            />
+            <MonthlySignals insights={insights} alerts={alerts} />
+          </div>
+        </motion.div>
+        </div>
+      )}
 
       <div className="mt-5">
         <ContextualEntryPoints entryPoints={summary.awareness.entryPoints} />

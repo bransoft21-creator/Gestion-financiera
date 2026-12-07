@@ -1,5 +1,6 @@
 import type { ExpenseCategoryChartItem } from "@/components/dashboard/expense-category-chart";
 import type { NavigationAwareness } from "@/lib/navigation-awareness";
+import type { ExpenseScope } from "@/lib/expense-scope";
 
 export type { ExpenseCategoryChartItem };
 
@@ -108,6 +109,7 @@ export type DashboardSummary = {
     account: { name: string };
     category: { name: string } | null;
   }>;
+  recentExpensesByScope: Record<ExpenseScope, DashboardSummary["latestTransactions"]>;
   alerts: string[];
   insights: Array<{
     title: string;

@@ -109,30 +109,13 @@ function getGoalActions(context: NextStepContext): ActivationAction[] {
             }]
           : [];
       case "compartir-hogar":
-        return context.hasSharedHousehold
-          ? [
-              {
-                id: "shared-expense",
-                title: "Agregá un gasto compartido",
-                description: "Cargá el primer gasto del hogar y dividilo con contexto.",
-                href: "/transactions?new=1",
-                reason: "Ya tenés hogar compartido.",
-              },
-              {
-                id: "invite-household",
-                title: "Invitá a otra persona",
-                description: "Sumá a quien comparte gastos con vos.",
-                href: "/household",
-                reason: "Elegiste compartir hogar.",
-              },
-            ]
-          : [{
-              id: "setup-household",
-              title: "Configurá tu hogar",
-              description: "Armá un espacio simple para gastos compartidos.",
-              href: "/household",
-              reason: "Elegiste compartir hogar.",
-            }];
+        return [{
+          id: "setup-recurring",
+          title: "Organizá los gastos de tu hogar",
+          description: "Agregá servicios y otros vencimientos que gestionás desde Meridian.",
+          href: "/recurring",
+          reason: "Elegiste ordenar los gastos del hogar.",
+        }];
       case "organizar-deudas":
         return [{
           id: "organize-debts",
@@ -221,7 +204,7 @@ function uniqueActions(actions: ActivationAction[]) {
 function getHeadline(context: NextStepContext) {
   if (!context.hasAccounts) return "Arranquemos con una base simple";
   if (!context.hasTransactions) return "Tu primer dato útil";
-  if (context.onboardingGoals.includes("compartir-hogar")) return "Hacé visible el hogar";
+  if (context.onboardingGoals.includes("compartir-hogar")) return "Organizá los gastos del hogar";
   return "Siguiente paso recomendado";
 }
 

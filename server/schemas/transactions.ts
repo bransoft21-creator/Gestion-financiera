@@ -2,6 +2,7 @@ import { CurrencyCode, ExpenseType, PaymentMethod, TransactionOrigin, Transactio
 import { z } from "zod";
 import { argentinaDayStartFromInput, transactionDateFromInput } from "@/lib/dates";
 import { moneySchema } from "@/lib/money";
+import { expenseScopes } from "@/lib/expense-scope";
 
 const currencyValues = Object.values(CurrencyCode) as [CurrencyCode, ...CurrencyCode[]];
 const transactionStatusValues = Object.values(TransactionStatus) as [TransactionStatus, ...TransactionStatus[]];
@@ -167,6 +168,7 @@ export const listTransactionsSchema = z
     householdId: z.string().min(1),
     accountId: z.string().min(1).optional(),
     categoryId: z.string().min(1).optional(),
+    scope: z.enum(expenseScopes).optional(),
     type: z.enum(transactionTypeValues).optional(),
     status: z.enum(transactionStatusValues).optional(),
     expenseType: z.enum(expenseTypeValues).optional(),

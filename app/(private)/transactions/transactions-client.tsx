@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 import { useInvalidateAfterTransaction } from "@/hooks/use-transactions";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -25,6 +25,7 @@ import {
 } from "@/components/app/mobile-form";
 import { SensitiveAmount } from "@/components/app/sensitive-amount";
 import { formatArgentinaDateInput } from "@/lib/dates";
+import type { ExpenseScope } from "@/lib/expense-scope";
 import { onIntegerKeyDown, onMoneyKeyDown } from "@/lib/input-utils";
 import { moneySchema } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,6 @@ import {
 import { DeleteTransactionDialog } from "./delete-transaction-dialog";
 import { Field } from "./field";
 import { PeriodSelector } from "./period-selector";
-import { SplitEditor } from "./split-editor";
 import { TransactionFilters } from "./transaction-filters";
 import { TransactionList } from "./transaction-list";
 import type {
@@ -55,12 +55,10 @@ import type {
   FeedSummary,
   Filters,
   PaymentMethod,
-  SplitMode,
   TransactionItem,
   TransactionType,
   TransactionsClientProps,
 } from "./types";
-import { useTransactionSplits } from "./use-transaction-splits";
 import {
   detectCurrencyMismatch,
   formatDate,
@@ -102,7 +100,6 @@ const formSchema = z.object({
   installmentNumber: z.coerce.number().int().positive().optional(),
   totalInstallments: z.coerce.number().int().positive().optional(),
   isRecurring: z.boolean().default(false),
-  sharedHouseholdId: z.string().optional(),
 }).superRefine((data, ctx) => {
   if (data.type === "TRANSFER") {
     if (!data.transferAccountId) {
@@ -140,9 +137,9 @@ export function TransactionsClient({
   householdId,
   accounts,
   categories,
-  sharedHouseholds,
   defaultCurrency = "ARS",
 }: TransactionsClientProps) {
+  const transactionFormId = useId();
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -165,7 +162,9 @@ export function TransactionsClient({
 
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
   const [search, setSearch] = useState("");
+  const initialScope = searchParams.get("scope");
   const [filters, setFilters] = useState<Filters>({
+    scope: initialScope === "hogar" || initialScope === "personal" ? initialScope : "",
     type: searchParams.get("type") ?? "",
     accountId: searchParams.get("accountId") ?? "",
     categoryId: searchParams.get("categoryId") ?? "",
@@ -200,7 +199,6 @@ export function TransactionsClient({
       installmentNumber: undefined as number | undefined,
       totalInstallments: undefined as number | undefined,
       isRecurring: false,
-      sharedHouseholdId: "",
     },
   });
   const watchedType = (useWatch({ control, name: "type" }) as TransactionType | undefined) ?? "EXPENSE";
@@ -209,12 +207,12 @@ export function TransactionsClient({
   const watchedDescription = (useWatch({ control, name: "description" }) as string | undefined) ?? "";
   const watchedIsInstallment = (useWatch({ control, name: "isInstallment" }) as boolean | undefined) ?? false;
   const watchedPaymentMethod = (useWatch({ control, name: "paymentMethod" }) as PaymentMethod | undefined);
-  const watchedSharedHouseholdId = (useWatch({ control, name: "sharedHouseholdId" }) as string | undefined) ?? "";
   const watchedAmountStr = (useWatch({ control, name: "amount" }) as string | undefined) ?? "";
   const invalidateAfterTransaction = useInvalidateAfterTransaction();
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
   const pendingCreateRequestIdRef = useRef<string | null>(null);
+  const formDetailsRef = useRef<HTMLDetailsElement>(null);
   const loadRequestSeqRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -285,24 +283,7 @@ export function TransactionsClient({
     return "partial";
   }, [isTransferToCreditCard, cardPaymentMode, watchedAmountStr, cardPendingAmount]);
 
-  const selectedHousehold = useMemo(
-    () => sharedHouseholds.find((h) => h.id === watchedSharedHouseholdId),
-    [sharedHouseholds, watchedSharedHouseholdId],
-  );
-  const {
-    splitMode,
-    splitValues,
-    splitTotal,
-    splitIsValid,
-    setSplitMode,
-    setSplitValues,
-    resetSplits,
-    loadFromSharedTransaction,
-  } = useTransactionSplits({
-    selectedHousehold,
-    sharedHouseholdId: watchedSharedHouseholdId,
-    amount: watchedAmountStr,
-  });
+
 
   const groupedTransactions = useMemo(() => {
     return groupTransactionsByDate(transactions, { periodStatus, periodYear: year, periodMonth: month });
@@ -310,6 +291,7 @@ export function TransactionsClient({
 
   const feedSummary: FeedSummary = feedTotals ?? { byCurrency: {}, count: 0 };
   const activeFilterCount = [
+    filters.scope,
     filters.type,
     filters.accountId,
     filters.categoryId,
@@ -331,14 +313,20 @@ export function TransactionsClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
+  const requestNewForm = searchParams.get("new") === "1";
+  const openRequestedForm = useEffectEvent(() => {
+    resetForm();
+    setIsFormOpen(true);
+    const params = new URLSearchParams(searchParams);
+    params.delete("new");
+    const nextQuery = params.toString();
+    router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
+  });
   useEffect(() => {
-    if (searchParams.get("new") === "1") {
-      resetForm();
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setIsFormOpen(true);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!requestNewForm) return;
+    const frame = requestAnimationFrame(openRequestedForm);
+    return () => cancelAnimationFrame(frame);
+  }, [requestNewForm]);
 
   async function loadTransactions(
     nextFilters = filters,
@@ -365,6 +353,7 @@ export function TransactionsClient({
     try {
       const params = new URLSearchParams({ householdId, limit: "50" });
 
+      if (nextFilters.scope) params.set("scope", nextFilters.scope);
       if (nextFilters.type) params.set("type", nextFilters.type);
       if (nextFilters.accountId) params.set("accountId", nextFilters.accountId);
       if (nextFilters.categoryId) params.set("categoryId", nextFilters.categoryId);
@@ -426,6 +415,7 @@ export function TransactionsClient({
     // Sync URL
     const params = new URLSearchParams();
     params.set("period", `${newYear}-${String(newMonth).padStart(2, "0")}`);
+    if (nextFilters.scope) params.set("scope", nextFilters.scope);
     router.replace(`${pathname}?${params.toString()}`, { scroll: false });
   }
 
@@ -447,7 +437,13 @@ export function TransactionsClient({
   }
 
   function applyQuickType(type: string) {
-    const nextFilters = { ...filtersRef.current, type };
+    const nextFilters: Filters = { ...filtersRef.current, type, scope: type === "EXPENSE" ? filtersRef.current.scope : "" };
+    setFilters(nextFilters);
+    void loadTransactions(nextFilters, search);
+  }
+
+  function applyScope(scope: ExpenseScope | "") {
+    const nextFilters = { ...filtersRef.current, scope, type: scope ? "EXPENSE" : "" };
     setFilters(nextFilters);
     void loadTransactions(nextFilters, search);
   }
@@ -503,19 +499,7 @@ export function TransactionsClient({
               ? optionalPayloadValue(data.totalInstallments, isEditing)
               : optionalPayloadValue(undefined, isEditing),
             isRecurring: isExpenseOrIncome ? Boolean(data.isRecurring) : false,
-            sharedHouseholdId: type === "EXPENSE"
-              ? ((data.sharedHouseholdId as string) || (isEditing ? null : undefined))
-              : (isEditing ? null : undefined),
-            splitConfig:
-              !editingTransactionId && type === "EXPENSE" && (data.sharedHouseholdId as string) && splitMode !== "EQUAL"
-                ? {
-                    mode: splitMode,
-                    participants: (selectedHousehold?.members ?? []).map((m) => ({
-                      userId: m.userProfileId,
-                      value: parseFloat(splitValues[m.userProfileId] || "0"),
-                    })),
-                  }
-                : undefined,
+
           };
 
       const response = await fetch(url, {
@@ -668,20 +652,13 @@ export function TransactionsClient({
       installmentNumber: transaction.installmentNumber ?? undefined,
       totalInstallments: transaction.totalInstallments ?? undefined,
       isRecurring: transaction.isRecurring,
-      sharedHouseholdId: transaction.sharedTransaction?.householdId ?? "",
     });
-
-    if (transaction.sharedTransaction) {
-      const mode = (transaction.sharedTransaction.splitMode as SplitMode) ?? "EQUAL";
-      loadFromSharedTransaction(mode, transaction.sharedTransaction.participants);
-    }
   }
 
   function resetForm() {
     setEditingTransactionId(null);
     setCardPaymentMode(null);
     setCardPaymentBlocked(null);
-    resetSplits();
     reset({
       type: "EXPENSE",
       accountId: defaultAccount?.id ?? "",
@@ -698,7 +675,6 @@ export function TransactionsClient({
       installmentNumber: undefined,
       totalInstallments: undefined,
       isRecurring: false,
-      sharedHouseholdId: "",
     });
   }
 
@@ -716,7 +692,6 @@ export function TransactionsClient({
     setCardPaymentBlocked(null);
     setEditingTransactionId(null);
     setCardPaymentMode(null);
-    resetSplits();
     reset({
       type: "TRANSFER",
       accountId: sourceAccount?.id ?? nonCCAccounts[0]?.id ?? defaultAccount?.id ?? "",
@@ -733,7 +708,6 @@ export function TransactionsClient({
       installmentNumber: undefined,
       totalInstallments: undefined,
       isRecurring: false,
-      sharedHouseholdId: "",
     });
     setIsFormOpen(true);
   }
@@ -778,6 +752,7 @@ export function TransactionsClient({
   async function exportCsv() {
     const periodRange = getPeriodDateRange(year, month);
     const params = new URLSearchParams({ householdId });
+    if (filters.scope) params.set("scope", filters.scope);
     if (filters.type) params.set("type", filters.type);
     if (filters.accountId) params.set("accountId", filters.accountId);
     if (filters.categoryId) params.set("categoryId", filters.categoryId);
@@ -838,7 +813,7 @@ export function TransactionsClient({
             </Button>
           </div>
         </CardHeader>
-        <CardContent className={appFormContentClass(isFormOpen)}>
+        <CardContent className={appFormContentClass(isFormOpen, "pb-4")}>
           {pendingRecurringProposal ? (
             <div className="space-y-4">
               <div className="rounded-2xl border border-emerald-300/20 bg-emerald-400/10 p-4">
@@ -918,7 +893,15 @@ export function TransactionsClient({
               </Button>
             </div>
           ) : (
-          <form className="space-y-4" onSubmit={handleSubmit(onTransactionSubmit)}>
+          <form
+            id={transactionFormId}
+            className="space-y-4"
+            onSubmit={handleSubmit(onTransactionSubmit, (errors) => {
+              if (formDetailsRef.current && (errors.notes || errors.expenseType || errors.paymentMethod || errors.installmentNumber || errors.totalInstallments)) {
+                formDetailsRef.current.open = true;
+              }
+            })}
+          >
             {editingTransactionId && !isSupportedFormTransactionType(watchedType) ? (
               <Field label="Tipo">
                 <div className="flex h-11 items-center gap-2 rounded-2xl border border-border bg-muted/40 px-4">
@@ -945,6 +928,30 @@ export function TransactionsClient({
                 </select>
               </Field>
             )}
+
+            <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
+              <Field label="Monto" error={formErrors.amount?.message}>
+                <Input
+                  inputMode="decimal"
+                  onKeyDown={onMoneyKeyDown}
+                  {...register("amount")}
+                  placeholder="0"
+                  disabled={isTransferToCreditCard && cardPaymentMode === "total"}
+                  className={cn("text-base", isTransferToCreditCard && cardPaymentMode === "total" && "cursor-default opacity-60")}
+                />
+              </Field>
+              <Field label="Moneda" error={formErrors.currency?.message}>
+                <select
+                  className={cn(transactionSelectClass, "cursor-default opacity-70")}
+                  {...register("currency")}
+                  disabled
+                  title="La moneda se toma de la cuenta seleccionada."
+                >
+                  <option value="ARS">ARS</option>
+                  <option value="USD">USD</option>
+                </select>
+              </Field>
+            </div>
 
             <Field label={watchedType === "TRANSFER" ? "Cuenta origen" : "Cuenta"} error={formErrors.accountId?.message}>
               <select
@@ -1073,30 +1080,6 @@ export function TransactionsClient({
               </Field>
             ) : null}
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Moneda" error={formErrors.currency?.message}>
-                <select
-                  className={cn(transactionSelectClass, "cursor-default opacity-70")}
-                  {...register("currency")}
-                  disabled
-                  title="La moneda se toma de la cuenta seleccionada."
-                >
-                  <option value="ARS">ARS</option>
-                  <option value="USD">USD</option>
-                </select>
-              </Field>
-              <Field label="Monto" error={formErrors.amount?.message}>
-                <Input
-                  inputMode="decimal"
-                  onKeyDown={onMoneyKeyDown}
-                  {...register("amount")}
-                  placeholder="0"
-                  disabled={isTransferToCreditCard && cardPaymentMode === "total"}
-                  className={cn(isTransferToCreditCard && cardPaymentMode === "total" && "cursor-default opacity-60")}
-                />
-              </Field>
-            </div>
-
             {isCCCurrencyMismatch ? (
               <div className="rounded-2xl border border-destructive/20 bg-destructive/10 p-3 text-xs text-destructive">
                 Elegí una cuenta en la misma moneda que la tarjeta ({transferTargetAccount?.currency}).
@@ -1154,167 +1137,129 @@ export function TransactionsClient({
               </div>
             ) : null}
 
-            <Field label="Notas" error={formErrors.notes?.message}>
-              <textarea
-                className="v2-focus-ring min-h-24 w-full resize-none rounded-2xl border border-border bg-muted/40 px-4 py-3 text-base md:text-sm text-foreground outline-none transition hover:bg-muted/60"
-                maxLength={1000}
-                {...register("notes")}
-                placeholder="Detalle opcional"
-              />
-            </Field>
+            <details ref={formDetailsRef} className="rounded-2xl border border-border bg-muted/20 px-3 py-2.5">
+              <summary className="v2-focus-ring cursor-pointer text-sm font-semibold">Detalles del movimiento</summary>
+              <div className="mt-3 space-y-4">
+              <Field label="Notas" error={formErrors.notes?.message}>
+                <textarea
+                  className="v2-focus-ring min-h-24 w-full resize-none rounded-2xl border border-border bg-muted/40 px-4 py-3 text-base md:text-sm text-foreground outline-none transition hover:bg-muted/60"
+                  maxLength={1000}
+                  {...register("notes")}
+                  placeholder="Detalle opcional"
+                />
+              </Field>
 
-            {(watchedType === "EXPENSE" || watchedType === "INCOME") ? (
-              <>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {watchedType === "EXPENSE" ? (
-                    <Field label="Tipo de gasto" error={formErrors.expenseType?.message}>
+              {(watchedType === "EXPENSE" || watchedType === "INCOME") ? (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {watchedType === "EXPENSE" ? (
+                      <Field label="Tipo de gasto" error={formErrors.expenseType?.message}>
+                        <select
+                          className={transactionSelectClass}
+                          {...register("expenseType")}
+                        >
+                          <option value="">Sin clasificar</option>
+                          {(Object.keys(expenseTypeLabels) as ExpenseType[]).map((et) => (
+                            <option key={et} value={et}>{expenseTypeLabels[et]}</option>
+                          ))}
+                        </select>
+                      </Field>
+                    ) : null}
+                    <Field label="Método de pago" error={formErrors.paymentMethod?.message}>
                       <select
                         className={transactionSelectClass}
-                        {...register("expenseType")}
+                        {...register("paymentMethod")}
                       >
-                        <option value="">Sin clasificar</option>
-                        {(Object.keys(expenseTypeLabels) as ExpenseType[]).map((et) => (
-                          <option key={et} value={et}>{expenseTypeLabels[et]}</option>
+                        <option value="">Sin especificar</option>
+                        {(Object.keys(paymentMethodLabels) as PaymentMethod[]).map((pm) => (
+                          <option key={pm} value={pm}>{paymentMethodLabels[pm]}</option>
                         ))}
                       </select>
                     </Field>
-                  ) : null}
-                  <Field label="Método de pago" error={formErrors.paymentMethod?.message}>
-                    <select
-                      className={transactionSelectClass}
-                      {...register("paymentMethod")}
-                    >
-                      <option value="">Sin especificar</option>
-                      {(Object.keys(paymentMethodLabels) as PaymentMethod[]).map((pm) => (
-                        <option key={pm} value={pm}>{paymentMethodLabels[pm]}</option>
-                      ))}
-                    </select>
-                  </Field>
-                </div>
+                  </div>
 
-                <div className="flex flex-wrap gap-4">
-                  <label className="flex cursor-pointer items-center gap-2 text-sm" title="Solo etiqueta. Para automatizar el pago, usá Gastos recurrentes.">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 rounded border-input accent-primary"
-                      {...register("isRecurring")}
-                    />
-                    Recurrente
-                  </label>
-                  {watchedType === "EXPENSE" ? (
-                    <label className="flex cursor-pointer items-center gap-2 text-sm">
+                  <div className="flex flex-wrap gap-4">
+                    <label className="flex cursor-pointer items-center gap-2 text-sm" title="Solo etiqueta. Para automatizar el pago, usá Gastos recurrentes.">
                       <input
                         type="checkbox"
                         className="h-4 w-4 rounded border-input accent-primary"
-                        {...register("isInstallment")}
+                        {...register("isRecurring")}
                       />
-                      Es en cuotas
+                      Recurrente
                     </label>
-                  ) : null}
-                </div>
-
-                {watchedType === "EXPENSE" && watchedIsInstallment ? (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Cuota N°" error={formErrors.installmentNumber?.message}>
-                      <Input
-                        type="number"
-                        min={1}
-                        inputMode="numeric"
-                        onKeyDown={onIntegerKeyDown}
-                        {...register("installmentNumber")}
-                        placeholder="Ej: 1"
-                      />
-                    </Field>
-                    <Field label="Total cuotas" error={formErrors.totalInstallments?.message}>
-                      <Input
-                        type="number"
-                        min={1}
-                        inputMode="numeric"
-                        onKeyDown={onIntegerKeyDown}
-                        {...register("totalInstallments")}
-                        placeholder="Ej: 12"
-                      />
-                    </Field>
-                  </div>
-                ) : null}
-
-                {watchedType === "EXPENSE" && sharedHouseholds.length > 0 ? (
-                  <div className="rounded-2xl border border-border bg-muted/30 p-3">
-                    <label className="flex cursor-pointer items-start gap-3 text-sm">
-                      <input
-                        type="checkbox"
-                        className="mt-1 h-4 w-4 rounded border-input accent-primary"
-                        checked={Boolean(watchedSharedHouseholdId)}
-                        onChange={(event) => {
-                          setValue("sharedHouseholdId", event.target.checked ? (sharedHouseholds[0]?.id ?? "") : "");
-                          if (!event.target.checked) {
-                            setSplitMode("EQUAL");
-                            setSplitValues({});
-                          }
-                        }}
-                      />
-                      <span className="min-w-0">
-                        <span className="block font-semibold text-foreground">Compartido con hogar</span>
-                        <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
-                          Distribuí este gasto entre los miembros del hogar.
-                        </span>
-                      </span>
-                    </label>
-
-                    {watchedSharedHouseholdId ? (
-                      <div className="mt-3 space-y-3">
-                        {sharedHouseholds.length > 1 ? (
-                          <select className={transactionSelectClass} {...register("sharedHouseholdId")}>
-                            {sharedHouseholds.map((household) => (
-                              <option key={household.id} value={household.id}>
-                                {household.name} · {household.members.length} miembros
-                              </option>
-                            ))}
-                          </select>
-                        ) : null}
-
-                        <SplitEditor
-                          selectedHousehold={selectedHousehold}
-                          splitMode={splitMode}
-                          splitValues={splitValues}
-                          splitTotal={splitTotal}
-                          splitIsValid={splitIsValid}
-                          amount={watchedAmountStr}
-                          onModeChange={setSplitMode}
-                          onValuesChange={setSplitValues}
+                    {watchedType === "EXPENSE" ? (
+                      <label className="flex cursor-pointer items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-input accent-primary"
+                          {...register("isInstallment")}
                         />
-                      </div>
+                        Es en cuotas
+                      </label>
                     ) : null}
                   </div>
-                ) : null}
-              </>
-            ) : null}
+
+                  {watchedType === "EXPENSE" && watchedIsInstallment ? (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label="Cuota N°" error={formErrors.installmentNumber?.message}>
+                        <Input
+                          type="number"
+                          min={1}
+                          inputMode="numeric"
+                          onKeyDown={onIntegerKeyDown}
+                          {...register("installmentNumber")}
+                          placeholder="Ej: 1"
+                        />
+                      </Field>
+                      <Field label="Total cuotas" error={formErrors.totalInstallments?.message}>
+                        <Input
+                          type="number"
+                          min={1}
+                          inputMode="numeric"
+                          onKeyDown={onIntegerKeyDown}
+                          {...register("totalInstallments")}
+                          placeholder="Ej: 12"
+                        />
+                      </Field>
+                    </div>
+                  ) : null}
+
+                </>
+              ) : null}
+              </div>
+            </details>
 
             {message ? <p className="rounded-2xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">{message}</p> : null}
-
-            <div className={appFormActionsClass()}>
-              <Button className="h-11 w-full" disabled={isSaving || accounts.length === 0 || isCurrencyMismatch || isCCCurrencyMismatch}>
-                {isSaving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
-                {editingTransactionId ? "Guardar cambios" : "Guardar transacción"}
-              </Button>
-              {editingTransactionId ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-11 w-full"
-                  onClick={() => {
-                    resetForm();
-                    setIsFormOpen(false);
-                  }}
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                  Cancelar
-                </Button>
-              ) : null}
-            </div>
           </form>
           )}
         </CardContent>
+        {!pendingRecurringProposal && !cardPaymentBlocked && accounts.length > 0 && (
+          <div className={appFormActionsClass("mt-0 shrink-0 border-t border-border bg-card px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 xl:bg-transparent xl:pb-4")}>
+            <Button
+              type="submit"
+              form={transactionFormId}
+              className="h-11 w-full"
+              disabled={isSaving || isCurrencyMismatch || isCCCurrencyMismatch}
+            >
+              {isSaving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+              {editingTransactionId ? "Guardar cambios" : "Guardar transacción"}
+            </Button>
+            {editingTransactionId ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 w-full"
+                onClick={() => {
+                  resetForm();
+                  setIsFormOpen(false);
+                }}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+                Cancelar
+              </Button>
+            ) : null}
+          </div>
+        )}
       </AppFormPanel>
 
       <div className="min-w-0 space-y-5 sm:space-y-6">
@@ -1336,12 +1281,13 @@ export function TransactionsClient({
           isFiltersOpen={isFiltersOpen}
           isLoading={isLoading}
           onSearchChange={setSearch}
-          onFiltersChange={setFilters}
+          onFiltersChange={(next) => setFilters(next.type && next.type !== "EXPENSE" ? { ...next, scope: "" } : next)}
           onQuickTypeChange={applyQuickType}
+          onScopeChange={applyScope}
           onToggleFilters={() => setIsFiltersOpen((current) => !current)}
           onSubmit={handleFilterSubmit}
           onClearFilters={() => {
-            const nextFilters: Filters = { type: "", accountId: "", categoryId: "", expenseType: "", paymentMethod: "", from: "", to: "" };
+            const nextFilters: Filters = { scope: "", type: "", accountId: "", categoryId: "", expenseType: "", paymentMethod: "", from: "", to: "" };
             setFilters(nextFilters);
             void loadTransactions(nextFilters, search, { append: false });
           }}
@@ -1374,22 +1320,6 @@ export function TransactionsClient({
           onLoadMore={() => void loadTransactions(filters, search, { append: true, cursor: nextCursor })}
           onExportCsv={() => void exportCsv()}
           onNew={() => {
-            resetForm();
-            setIsFormOpen(true);
-          }}
-        />
-      </div>
-      <div className="fixed bottom-[calc(env(safe-area-inset-bottom)+72px)] right-4 z-[100] flex flex-col items-end gap-2 lg:hidden">
-        <Link
-          href="/smart-import"
-          className="flex h-10 items-center gap-2 rounded-full border border-primary/30 bg-background/95 px-4 text-[13px] font-medium text-primary/70 shadow-lg backdrop-blur-sm transition hover:border-primary/60 hover:text-primary"
-        >
-          <ScanLine className="h-4 w-4" />
-          Importar extracto
-        </Link>
-        <MobileCreateFab
-          label="Nuevo movimiento"
-          onClick={() => {
             resetForm();
             setIsFormOpen(true);
           }}

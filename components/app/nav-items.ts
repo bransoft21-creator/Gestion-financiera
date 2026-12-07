@@ -6,7 +6,7 @@ import {
   CreditCard,
   Gauge,
   HandCoins,
-  Home,
+  History,
   Landmark,
   LineChart,
   ScanLine,
@@ -19,8 +19,8 @@ import type { AwarenessTarget } from "@/lib/navigation-awareness";
 export const navItems = [
   {
     href: "/dashboard",
-    label: "Balance",
-    shortLabel: "Balance",
+    label: "Inicio",
+    shortLabel: "Inicio",
     icon: Gauge,
     tier: "core",
     mobile: "primary",
@@ -28,7 +28,7 @@ export const navItems = [
   {
     href: "/transactions",
     label: "Movimientos",
-    shortLabel: "Movs.",
+    shortLabel: "Movimientos",
     icon: CircleDollarSign,
     tier: "core",
     mobile: "primary",
@@ -38,25 +38,21 @@ export const navItems = [
     label: "Smart Import",
     shortLabel: "Import",
     icon: ScanLine,
-    tier: "core",
-    mobile: "primary",
+    tier: "advanced",
   },
   {
     href: "/household",
-    label: "Hogar",
-    shortLabel: "Hogar",
-    icon: Home,
-    tier: "core",
-    mobile: "primary",
-    awarenessTarget: "household",
+    label: "Historial compartido",
+    shortLabel: "Historial",
+    icon: History,
+    tier: "advanced",
   },
   {
     href: "/copilot",
     label: "Copilot",
     shortLabel: "Copilot",
     icon: BotMessageSquare,
-    tier: "core",
-    featured: true,
+    tier: "advanced",
   },
   {
     href: "/budgets",
@@ -102,7 +98,8 @@ export const navItems = [
     label: "Cuentas",
     shortLabel: "Cuentas",
     icon: Landmark,
-    tier: "advanced",
+    tier: "core",
+    mobile: "primary",
   },
   {
     href: "/goals",
@@ -126,7 +123,6 @@ export const navItems = [
   tier: "core" | "weekly" | "advanced";
   mobile?: "primary";
   awarenessTarget?: AwarenessTarget;
-  featured?: boolean;
 }>;
 
 export const investmentsNavItem = {

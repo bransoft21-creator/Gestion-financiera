@@ -1,25 +1,11 @@
 import { NextRequest } from "next/server";
 import { TransactionType } from "@prisma/client";
-import { z } from "zod";
 import { handleApiError } from "@/server/api/http";
 import { getCurrentUser } from "@/server/auth/current-user";
-import { argentinaDayStartFromInput } from "@/lib/dates";
+import { listTransactionsSchema } from "@/server/schemas/transactions";
 import { exportTransactions } from "@/server/services/transactions";
 
 export const runtime = "nodejs";
-
-const transactionTypeValues = Object.values(TransactionType) as [TransactionType, ...TransactionType[]];
-const filterDateSchema = z.preprocess(argentinaDayStartFromInput, z.date());
-
-const exportSchema = z.object({
-  householdId: z.string().min(1),
-  accountId: z.string().min(1).optional(),
-  categoryId: z.string().min(1).optional(),
-  type: z.enum(transactionTypeValues).optional(),
-  from: filterDateSchema.optional(),
-  to: filterDateSchema.optional(),
-  search: z.string().trim().max(100).optional(),
-});
 
 const typeLabels: Record<TransactionType, string> = {
   INCOME: "Ingreso",
@@ -41,7 +27,7 @@ function escapeCsv(value: string) {
 export async function GET(request: NextRequest) {
   try {
     const { userProfile } = await getCurrentUser();
-    const input = exportSchema.parse(Object.fromEntries(request.nextUrl.searchParams));
+    const input = listTransactionsSchema.parse(Object.fromEntries(request.nextUrl.searchParams));
     const items = await exportTransactions(userProfile.id, input);
 
     const header = ["Fecha", "Tipo", "Descripción", "Categoría", "Cuenta", "Moneda", "Monto", "Notas"];

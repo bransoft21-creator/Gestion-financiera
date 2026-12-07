@@ -1,5 +1,6 @@
 import { AccountType, AgreementDirection, AgreementStatus, CardStatementStatus, DebtStatus, DebtType, GoalStatus, HouseholdKind, HouseholdMemberStatus, Prisma, TransactionOrigin, TransactionStatus, TransactionType } from "@prisma/client";
 import { argentinaMonthRangeUtc, formatArgentinaDateInput } from "@/lib/dates";
+import { getExpenseCategoryScopes } from "@/lib/expense-scope";
 import { isSmartImportEnabled } from "@/lib/feature-flags";
 import { prisma } from "../../lib/prisma";
 import { computeFinancialHealth, computeRealLiabilitySummary, toFiniteNumber } from "./financial-ledger";
@@ -74,6 +75,7 @@ export async function getDashboardSummary(
     unpaidHouseholdRecurring,
     cardStatementsDue,
     openCardMovements,
+    expenseCategories,
   ] = await Promise.all([
     prisma.transaction.findMany({
       where: {
@@ -253,6 +255,10 @@ export async function getDashboardSummary(
           select: { currency: true, amount: true },
         })
       : Promise.resolve([]),
+    prisma.category.findMany({
+      where: { householdId, type: "EXPENSE", deletedAt: null },
+      select: { id: true, name: true, parentId: true },
+    }),
   ]);
 
   const primaryCurrency = household.defaultCurrency;
@@ -398,6 +404,13 @@ export async function getDashboardSummary(
     projectionNote = "Estimación en progreso. Más días registrados mejoran la precisión.";
   }
 
+  const expenseScopes = getExpenseCategoryScopes(expenseCategories);
+  const recentScopedExpenses = (scope: "hogar" | "personal") =>
+    monthTransactions
+      .filter((transaction) => transaction.type === TransactionType.EXPENSE && expenseScopes.get(transaction.categoryId ?? "") === scope)
+      .slice(0, 5)
+      .map(serializeRecentTransaction);
+
   return {
     period: {
       year,
@@ -439,16 +452,11 @@ export async function getDashboardSummary(
     },
     expensesByCategory,
     expenseCategoryDetails,
-    latestTransactions: latestTransactions.map((transaction) => ({
-      id: transaction.id,
-      type: transaction.type,
-      currency: transaction.currency,
-      amount: toFiniteNumber(transaction.amount),
-      description: transaction.description,
-      occurredAt: transaction.occurredAt.toISOString(),
-      account: transaction.account,
-      category: transaction.category,
-    })),
+    latestTransactions: latestTransactions.map(serializeRecentTransaction),
+    recentExpensesByScope: {
+      hogar: recentScopedExpenses("hogar"),
+      personal: recentScopedExpenses("personal"),
+    },
     alerts: buildAlerts({
       income,
       expenses,
@@ -488,6 +496,19 @@ export async function getDashboardSummary(
     }),
     awareness: await getNavigationAwareness(userProfileId).catch(() => EMPTY_NAVIGATION_AWARENESS),
     interpersonalPosition,
+  };
+}
+
+function serializeRecentTransaction(transaction: DashboardTransaction) {
+  return {
+    id: transaction.id,
+    type: transaction.type,
+    currency: transaction.currency,
+    amount: toFiniteNumber(transaction.amount),
+    description: transaction.description,
+    occurredAt: transaction.occurredAt.toISOString(),
+    account: transaction.account,
+    category: transaction.category,
   };
 }
 

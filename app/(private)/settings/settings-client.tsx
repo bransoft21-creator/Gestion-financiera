@@ -69,10 +69,6 @@ const faqs = [
     a: "Meridian muestra activos, pasivos y patrimonio separados por moneda. No suma ARS + USD para evitar conversiones incorrectas. Podés ver tu situación en cada moneda de forma independiente.",
   },
   {
-    q: "¿Cómo funciona el hogar compartido?",
-    a: "Podés crear un hogar e invitar a personas de tu confianza. Registran gastos compartidos y Meridian calcula el balance del grupo para coordinar compensaciones sin exponerlo como reclamo personal.",
-  },
-  {
     q: "¿Qué es Smart Import?",
     a: "Una función de IA que lee imágenes, PDFs o texto con movimientos bancarios y los convierte en transacciones. La IA extrae fecha, monto y descripción; vos revisás y confirmás antes de importar.",
   },

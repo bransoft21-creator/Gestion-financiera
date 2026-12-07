@@ -39,13 +39,14 @@ describe("next step engine", () => {
     assert.equal(recommendation.actions[0]?.id, "smart-import");
   });
 
-  it("turns household intent into a household setup action", () => {
+  it("routes a saved household goal to personal recurring expenses", () => {
     const recommendation = buildNextStepRecommendation({
       ...baseContext,
       onboardingGoals: ["compartir-hogar"],
     });
 
-    assert.equal(recommendation.actions[0]?.id, "setup-household");
+    assert.equal(recommendation.actions[0]?.id, "setup-recurring");
+    assert.equal(recommendation.actions[0]?.href, "/recurring");
   });
 
   it("falls back to manual movement and budget setup when onboarding was skipped", () => {

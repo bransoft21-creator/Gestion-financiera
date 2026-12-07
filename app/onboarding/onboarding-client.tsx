@@ -23,7 +23,6 @@ const GOALS = [
   { id: "ahorrar", label: "Ahorrar más" },
   { id: "salir-excel", label: "Dejar el Excel" },
   { id: "organizar-deudas", label: "Ordenar créditos y cuotas" },
-  { id: "compartir-hogar", label: "Compartir hogar" },
 ];
 
 /* ── Start options (dynamic — respects feature flags) ────────────────────── */

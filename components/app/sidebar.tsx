@@ -67,7 +67,6 @@ export function Sidebar({ userName, userEmail, awareness, copilotEnabled, hasSha
                   href={item.href}
                   className={cn(
                     "mb-[3px] flex h-[40px] items-center gap-2.5 rounded-2xl border border-transparent px-3 text-[13px] font-medium transition-all duration-150",
-                    item.featured && !isActive && "bg-primary/[0.06] text-foreground hover:bg-primary/[0.1]",
                     isActive
                       ? "border-border bg-muted/60 text-primary shadow-[inset_3px_0_0_hsl(var(--primary)/0.65),0_10px_30px_hsl(var(--primary)/0.07)]"
                       : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",

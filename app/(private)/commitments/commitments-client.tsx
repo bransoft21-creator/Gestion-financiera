@@ -9,7 +9,6 @@ import {
   ChevronRight,
   Clock,
   CreditCard,
-  Home,
   RefreshCw,
   Settings2,
 } from "lucide-react";
@@ -77,7 +76,6 @@ const STATUS_CONFIG = {
 const KIND_CONFIG = {
   recurring: { icon: RefreshCw, label: "Recurrente", href: "/recurring" },
   debt: { icon: CreditCard, label: "Crédito / cuota", href: "/debts" },
-  household_recurring: { icon: Home, label: "Hogar", href: "/household" },
 } as const;
 
 // ─── Components ──────────────────────────────────────────────────────────────

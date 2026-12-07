@@ -8,11 +8,11 @@ import { NotificationsButton } from "./notifications-button";
 import { PrivacyToggle } from "./privacy-toggle";
 
 const SECTION_LABELS: Record<string, string> = {
-  "/dashboard": "Tu balance del mes",
+  "/dashboard": "Inicio",
   "/transactions": "Movimientos",
   "/smart-import": "Importar extracto",
   "/copilot": "Copilot",
-  "/household": "Hogar compartido",
+  "/household": "Historial compartido",
   "/notifications": "Actividad",
   "/budgets": "Plan del mes",
   "/commitments": "Compromisos del mes",
@@ -40,9 +40,9 @@ export function MobileHeader({ userName }: MobileHeaderProps) {
 
   return (
     <header className="sticky top-0 z-30 shrink-0 border-b border-border bg-background px-5 lg:hidden" style={{ paddingTop: "env(safe-area-inset-top)" }}>
-      <div className="flex h-[72px] items-center justify-between">
+      <div className="flex h-14 items-center justify-between">
         <Link href="/dashboard" className="flex min-w-0 items-center gap-3">
-          <Image src="/icons/Meridian.png" alt="Meridian" width={44} height={44} className="shrink-0 select-none" />
+          <Image src="/icons/Meridian.png" alt="Meridian" width={36} height={36} className="shrink-0 select-none" />
           <span className="min-w-0">
             <span className="block truncate text-[16px] font-semibold leading-none tracking-tight text-foreground">
               Meridian

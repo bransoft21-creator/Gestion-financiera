@@ -179,7 +179,7 @@ function appFormDesktopPanelClass(
 
 function appFormMobilePanelClass(className?: string) {
   return cn(
-    "fixed inset-0 z-[100] flex h-dvh max-h-dvh w-screen max-w-[100vw] touch-pan-y flex-col overflow-hidden overflow-x-hidden overscroll-none rounded-none border-x-0 border-y-0 bg-card/[0.98] pt-[env(safe-area-inset-top)] shadow-2xl animate-slide-up",
+    "fixed inset-0 z-[100] flex h-dvh max-h-dvh w-screen max-w-[100vw] touch-pan-y flex-col overflow-hidden overflow-x-hidden overscroll-none rounded-none border-x-0 border-y-0 bg-card/[0.98] pt-[env(safe-area-inset-top)] shadow-2xl animate-slide-up motion-reduce:animate-none",
     className,
   );
 }
@@ -208,7 +208,6 @@ export function appFormActionsClass(className?: string) {
   );
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function MobileCreateFab({ label, onClick }: { label: string; onClick: () => void }) {
   return null;
 }

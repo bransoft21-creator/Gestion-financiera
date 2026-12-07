@@ -5,7 +5,7 @@ import Image from "next/image";
 import { ArrowLeft, BarChart3, Eye, EyeOff, Loader2, Target, TrendingUp } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
-type AuthMode = "login" | "register" | "forgot";
+type AuthMode = "login" | "forgot";
 
 function getCallbackUrl(nextPath?: string | null) {
   const base = process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
@@ -25,9 +25,6 @@ function humanizeAuthError(raw: string): string {
   // ── Credenciales ──────────────────────────────────────────────────────────
   if (msg.includes("invalid login credentials") || msg.includes("invalid credentials")) {
     return "Email o contraseña incorrectos. Revisá los datos e intentá de nuevo.";
-  }
-  if (msg.includes("email already registered") || msg.includes("user already registered") || msg.includes("already registered")) {
-    return "Ya existe una cuenta con ese email. Podés iniciar sesión directamente.";
   }
   if (msg.includes("email not confirmed")) {
     return "Confirmá tu email antes de entrar. Revisá tu bandeja de entrada.";
@@ -49,11 +46,6 @@ function humanizeAuthError(raw: string): string {
   // ── Tokens / links ────────────────────────────────────────────────────────
   if (msg.includes("expired") || msg.includes("token has expired")) {
     return "El enlace expiró. Solicitá uno nuevo desde el login.";
-  }
-
-  // ── Registro deshabilitado ────────────────────────────────────────────────
-  if (msg.includes("signup") && msg.includes("disabled")) {
-    return "El registro no está disponible en este momento.";
   }
 
   // ── OAuth / Google ────────────────────────────────────────────────────────
@@ -130,7 +122,7 @@ export function LoginForm({ initialError, initialMode = "login", nextPath }: Log
   const [message, setMessage] = useState<string | null>(
     initialError ? (humanizeCallbackError(initialError) ?? null) : null,
   );
-  const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string; name?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
 
   const isAnyLoading = isLoading || isGoogleLoading;
 
@@ -170,12 +162,10 @@ export function LoginForm({ initialError, initialMode = "login", nextPath }: Log
     const formData = new FormData(event.currentTarget);
     const email = (formData.get("email") as string ?? "").trim();
     const password = (formData.get("password") as string ?? "").trim();
-    const name = (formData.get("name") as string ?? "").trim();
 
-    const errors: { email?: string; password?: string; name?: string } = {};
+    const errors: { email?: string; password?: string } = {};
     if (!/^\S+@\S+\.\S+$/.test(email)) errors.email = "Ingresá un email válido.";
     if (password.length < 6) errors.password = "Mínimo 6 caracteres.";
-    if (mode === "register" && name.length < 2) errors.name = "Ingresá tu nombre.";
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
@@ -186,10 +176,7 @@ export function LoginForm({ initialError, initialMode = "login", nextPath }: Log
 
     try {
       const supabase = createSupabaseBrowserClient();
-      const result =
-        mode === "login"
-          ? await supabase.auth.signInWithPassword({ email, password })
-          : await supabase.auth.signUp({ email, password, options: { data: { full_name: name } } });
+      const result = await supabase.auth.signInWithPassword({ email, password });
 
       if (result.error) {
         setMessage(humanizeAuthError(result.error.message));
@@ -287,7 +274,6 @@ export function LoginForm({ initialError, initialMode = "login", nextPath }: Log
             <p className="mt-2.5 text-[15px] text-muted-foreground">Tu perspectiva financiera</p>
           </div>
 
-          {/* ── Google button — visible in login + register, hidden in forgot ── */}
           {mode !== "forgot" && (
             <>
               <button
@@ -312,25 +298,8 @@ export function LoginForm({ initialError, initialMode = "login", nextPath }: Log
             </>
           )}
 
-          {/* ── Tabs login / register ── */}
-          {mode !== "forgot" ? (
-            <div className="mb-7 grid grid-cols-2 rounded-2xl border border-border bg-muted/30 p-1">
-              {(["login", "register"] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  disabled={isAnyLoading}
-                  onClick={() => switchMode(tab)}
-                  className={`rounded-[14px] py-2.5 text-sm font-semibold transition-all duration-200 disabled:cursor-not-allowed ${
-                    mode === tab
-                      ? "bg-foreground text-background shadow-[var(--btn-default-shadow)]"
-                      : "text-muted-foreground"
-                  }`}
-                >
-                  {tab === "login" ? "Iniciar sesión" : "Crear cuenta"}
-                </button>
-              ))}
-            </div>
+          {mode === "login" ? (
+            <h1 className="mb-5 text-2xl font-semibold text-foreground">Iniciar sesión</h1>
           ) : (
             <div className="mb-7">
               <button
@@ -383,24 +352,7 @@ export function LoginForm({ initialError, initialMode = "login", nextPath }: Log
               </button>
             </form>
           ) : (
-            /* ── Login / register form ── */
-            <form key={mode} className="space-y-5" onSubmit={handleSubmit}>
-              {mode === "register" && (
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Nombre
-                  </label>
-                  <input
-                    name="name"
-                    autoComplete="name"
-                    placeholder="Tu nombre"
-                    disabled={isAnyLoading}
-                    className="v2-focus-ring h-[46px] w-full rounded-2xl border border-border bg-muted/40 px-4 text-base md:text-sm text-foreground outline-none transition hover:bg-muted/60 disabled:opacity-60"
-                  />
-                  {fieldErrors.name && <p className="mt-1.5 text-xs text-destructive">{fieldErrors.name}</p>}
-                </div>
-              )}
-
+            <form className="space-y-5" onSubmit={handleSubmit}>
               <div>
                 <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Email
@@ -425,7 +377,7 @@ export function LoginForm({ initialError, initialMode = "login", nextPath }: Log
                   <input
                     name="password"
                     type={showPassword ? "text" : "password"}
-                    autoComplete={mode === "login" ? "current-password" : "new-password"}
+                    autoComplete="current-password"
                     placeholder="••••••••"
                     required
                     disabled={isAnyLoading}
@@ -469,25 +421,8 @@ export function LoginForm({ initialError, initialMode = "login", nextPath }: Log
                 className="v2-focus-ring mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-foreground text-sm font-bold text-background shadow-[var(--btn-default-shadow)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isLoading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                {isLoading
-                  ? mode === "login" ? "Entrando…" : "Creando cuenta…"
-                  : mode === "login"
-                    ? "Iniciar sesión"
-                    : "Crear cuenta"}
+                {isLoading ? "Entrando…" : "Iniciar sesión"}
               </button>
-
-              {mode === "login" && (
-                <p className="text-center text-sm text-muted-foreground">
-                  ¿No tenés cuenta?{" "}
-                  <button
-                    type="button"
-                    onClick={() => switchMode("register")}
-                    className="font-semibold text-primary"
-                  >
-                    Registrarse
-                  </button>
-                </p>
-              )}
             </form>
           )}
 
