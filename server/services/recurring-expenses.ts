@@ -174,9 +174,10 @@ export async function payRecurringExpense(
   id: string,
   input: PayRecurringExpenseInput,
 ) {
+  await assertHouseholdAccess(userProfileId, input.householdId);
+
   const item = await prisma.recurringExpense.findFirst({
     where: { id, householdId: input.householdId, deletedAt: null, isActive: true },
-    include: recurringInclude,
   });
   if (!item) throw new NotFoundError("Recurrente no encontrado o inactivo.");
 
@@ -196,6 +197,15 @@ export async function payRecurringExpense(
   // All writes in a single transaction: create Transaction + Occurrence + advance date.
   // This prevents orphaned transactions if any step fails.
   const transactionId = await prisma.$transaction(async (tx) => {
+    const account = await tx.account.findFirst({
+      where: { id: input.accountId, householdId: input.householdId, deletedAt: null, isArchived: false },
+      select: { currency: true },
+    });
+    if (!account) throw new ForbiddenError("La cuenta no está disponible en este espacio.");
+    if (account.currency !== item.currency) {
+      throw new ApiError(400, "La cuenta y el recurrente deben usar la misma moneda.");
+    }
+
     const txRecord = await tx.transaction.create({
       data: {
         householdId: input.householdId,
