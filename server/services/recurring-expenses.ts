@@ -1,5 +1,4 @@
 import { Prisma, RecurrenceFrequency, TransactionOrigin, TransactionStatus, TransactionType } from "@prisma/client";
-import { argentinaMonthKey } from "@/lib/dates";
 import { prisma } from "../../lib/prisma";
 import { ApiError, ForbiddenError, NotFoundError } from "../api/errors";
 import type {
@@ -11,12 +10,29 @@ import type {
 import { applyBalanceDeltas, computeTransactionBalanceDeltas } from "./financial-ledger";
 import { assertHouseholdAccess } from "./households";
 
-const recurringInclude = {
-  account: { select: { id: true, name: true } },
-  category: { select: { id: true, name: true } },
-} satisfies Prisma.RecurringExpenseInclude;
+async function hasRecurringBillingColumn(db: Prisma.TransactionClient = prisma) {
+  const [row] = await db.$queryRaw<{ available: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM pg_attribute
+      WHERE attrelid = to_regclass('"RecurringExpenseOccurrence"')
+        AND attname = 'billedPeriod' AND NOT attisdropped
+    ) AS available
+  `;
+  return row?.available ?? false;
+}
 
-type RecurringRecord = Prisma.RecurringExpenseGetPayload<{ include: typeof recurringInclude }>;
+function recurringInclude(billingPeriodsAvailable: boolean) {
+  return {
+    account: { select: { id: true, name: true } },
+    category: { select: { id: true, name: true } },
+    occurrences: {
+      where: { status: "PAID" }, orderBy: { paidAt: "desc" }, take: 6,
+      select: { id: true, billedPeriod: billingPeriodsAvailable, paidAt: true, finalAmount: true },
+    },
+  } satisfies Prisma.RecurringExpenseInclude;
+}
+
+type RecurringRecord = Prisma.RecurringExpenseGetPayload<{ include: ReturnType<typeof recurringInclude> }>;
 
 function serializeRecurring(item: RecurringRecord) {
   const now = new Date();
@@ -38,6 +54,10 @@ function serializeRecurring(item: RecurringRecord) {
     isDueSoon: daysUntilDue <= 30,
     account: item.account,
     category: item.category,
+    payments: item.occurrences.map((payment) => ({
+      id: payment.id, billedPeriod: payment.billedPeriod ?? null, paidAt: payment.paidAt?.toISOString() ?? null,
+      amount: payment.finalAmount == null ? null : Number(payment.finalAmount),
+    })),
     createdAt: item.createdAt.toISOString(),
     updatedAt: item.updatedAt.toISOString(),
   };
@@ -49,20 +69,21 @@ export async function listRecurringExpenses(
 ) {
   await assertHouseholdAccess(userProfileId, input.householdId);
 
+  const billingPeriodsAvailable = await hasRecurringBillingColumn();
   const recurringExpenses = await prisma.recurringExpense.findMany({
     where: {
       householdId: input.householdId,
       deletedAt: null,
       ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
     },
-    include: recurringInclude,
+    include: recurringInclude(billingPeriodsAvailable),
     orderBy: [{ isActive: "desc" }, { nextDueDate: "asc" }],
   });
 
   const serialized = recurringExpenses.map(serializeRecurring);
   const upcomingCount = serialized.filter((r) => r.isDueSoon && r.isActive).length;
 
-  return { recurringExpenses: serialized, upcomingCount };
+  return { recurringExpenses: serialized, upcomingCount, billingPeriodsAvailable };
 }
 
 export async function createRecurringExpense(
@@ -86,7 +107,7 @@ export async function createRecurringExpense(
       endDate: input.endDate,
       notes: input.notes,
     },
-    include: recurringInclude,
+    include: recurringInclude(await hasRecurringBillingColumn()),
   });
 
   return serializeRecurring(item);
@@ -114,7 +135,7 @@ export async function updateRecurringExpense(
       isActive: input.isActive,
       notes: input.notes,
     },
-    include: recurringInclude,
+    include: recurringInclude(await hasRecurringBillingColumn()),
   });
 
   return serializeRecurring(item);
@@ -144,7 +165,7 @@ export async function toggleRecurringExpense(
   const item = await prisma.recurringExpense.update({
     where: { id },
     data: { isActive },
-    include: recurringInclude,
+    include: recurringInclude(await hasRecurringBillingColumn()),
   });
 
   return serializeRecurring(item);
@@ -176,27 +197,34 @@ export async function payRecurringExpense(
 ) {
   await assertHouseholdAccess(userProfileId, input.householdId);
 
-  const item = await prisma.recurringExpense.findFirst({
-    where: { id, householdId: input.householdId, deletedAt: null, isActive: true },
-  });
-  if (!item) throw new NotFoundError("Recurrente no encontrado o inactivo.");
-
-  const monthKey = argentinaMonthKey(new Date(input.occurredAt));
-
-  const existingOccurrence = await prisma.recurringExpenseOccurrence.findUnique({
-    where: { recurringExpenseId_monthKey: { recurringExpenseId: id, monthKey } },
-  });
-  if (existingOccurrence?.status === "PAID") {
-    throw new ApiError(409, "Este recurrente ya fue registrado como pagado para este mes.");
-  }
-
-  const finalAmount = input.finalAmount ?? Number(item.amount);
-  const nextDueDate = computeNextDueDate(new Date(item.nextDueDate), item.frequency);
   const occurredAt = new Date(input.occurredAt);
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "RecurringExpense" WHERE "id" = ${id} AND "householdId" = ${input.householdId} FOR UPDATE`;
+    const item = await tx.recurringExpense.findFirst({
+      where: { id, householdId: input.householdId, deletedAt: null, isActive: true },
+    });
+    if (!item) throw new NotFoundError("Recurrente no encontrado o inactivo.");
+    if (input.expectedDueDate && item.nextDueDate.getTime() !== new Date(input.expectedDueDate).getTime()) {
+      throw new ApiError(409, "El vencimiento cambió. Actualizá antes de registrar otro pago.");
+    }
 
-  // All writes in a single transaction: create Transaction + Occurrence + advance date.
-  // This prevents orphaned transactions if any step fails.
-  const transactionId = await prisma.$transaction(async (tx) => {
+    const dueDay = item.nextDueDate.toISOString().slice(0, 10);
+    const monthKey = item.frequency === "WEEKLY" || item.frequency === "BIWEEKLY"
+      ? dueDay : dueDay.slice(0, 7);
+    const existingOccurrence = await tx.recurringExpenseOccurrence.findUnique({
+      where: { recurringExpenseId_monthKey: { recurringExpenseId: id, monthKey } },
+      select: { status: true },
+    });
+    if (existingOccurrence?.status === "PAID") {
+      throw new ApiError(409, "El vencimiento ya se registró como pagado.");
+    }
+
+    if (input.billedPeriod && !await hasRecurringBillingColumn(tx)) {
+      throw new ApiError(409, "El período de factura estará disponible después de la actualización de la base de datos.");
+    }
+
+    const finalAmount = input.finalAmount ?? Number(item.amount);
+    const nextDueDate = computeNextDueDate(item.nextDueDate, item.frequency);
     const account = await tx.account.findFirst({
       where: { id: input.accountId, householdId: input.householdId, deletedAt: null, isArchived: false },
       select: { currency: true },
@@ -236,13 +264,15 @@ export async function payRecurringExpense(
     );
 
     await tx.recurringExpenseOccurrence.upsert({
+      select: { id: true },
       where: { recurringExpenseId_monthKey: { recurringExpenseId: id, monthKey } },
-      update: { status: "PAID", paidAt: new Date(), transactionId: txRecord.id, finalAmount },
+      update: { status: "PAID", paidAt: occurredAt, transactionId: txRecord.id, finalAmount, billedPeriod: input.billedPeriod },
       create: {
         recurringExpenseId: id,
         monthKey,
         status: "PAID",
-        paidAt: new Date(),
+        paidAt: occurredAt,
+        billedPeriod: input.billedPeriod,
         transactionId: txRecord.id,
         finalAmount,
       },
@@ -253,31 +283,23 @@ export async function payRecurringExpense(
       data: { nextDueDate, lastGeneratedAt: new Date() },
     });
 
-    return txRecord.id;
+    return { transactionId: txRecord.id, nextDueDate: nextDueDate.toISOString() };
   });
-
-  return { transactionId, nextDueDate: nextDueDate.toISOString() };
 }
 
 function computeNextDueDate(current: Date, frequency: RecurrenceFrequency): Date {
   const next = new Date(current);
-  switch (frequency) {
-    case RecurrenceFrequency.WEEKLY:
-      next.setDate(next.getDate() + 7);
-      break;
-    case RecurrenceFrequency.BIWEEKLY:
-      next.setDate(next.getDate() + 14);
-      break;
-    case RecurrenceFrequency.MONTHLY:
-      next.setMonth(next.getMonth() + 1);
-      break;
-    case RecurrenceFrequency.QUARTERLY:
-      next.setMonth(next.getMonth() + 3);
-      break;
-    case RecurrenceFrequency.YEARLY:
-      next.setFullYear(next.getFullYear() + 1);
-      break;
+  if (frequency === RecurrenceFrequency.WEEKLY || frequency === RecurrenceFrequency.BIWEEKLY) {
+    next.setUTCDate(next.getUTCDate() + (frequency === RecurrenceFrequency.WEEKLY ? 7 : 14));
+    return next;
   }
+
+  const months = frequency === RecurrenceFrequency.MONTHLY ? 1 : frequency === RecurrenceFrequency.QUARTERLY ? 3 : 12;
+  const day = next.getUTCDate();
+  next.setUTCDate(1);
+  next.setUTCMonth(next.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)).getUTCDate();
+  next.setUTCDate(Math.min(day, lastDay));
   return next;
 }
 

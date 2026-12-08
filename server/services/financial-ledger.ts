@@ -446,6 +446,32 @@ export function computeFinancialHealth(input: FinancialHealthInput) {
   };
 }
 
+export async function reduceLegacyLinkedCreditCardDebt(
+  tx: Prisma.TransactionClient,
+  input: { accountId: string; amount: number },
+) {
+  const debt = await tx.debt.findFirst({
+    where: {
+      accountId: input.accountId,
+      type: DebtType.CREDIT_CARD,
+      status: { in: [DebtStatus.ACTIVE, DebtStatus.DEFAULTED] },
+      deletedAt: null,
+    },
+    select: { id: true, outstandingAmount: true },
+  });
+
+  if (!debt) return;
+
+  const nextOutstanding = Math.max(toFiniteNumber(debt.outstandingAmount) - input.amount, 0);
+  await tx.debt.update({
+    where: { id: debt.id },
+    data: {
+      outstandingAmount: nextOutstanding,
+      ...(nextOutstanding === 0 ? { status: DebtStatus.PAID } : {}),
+    },
+  });
+}
+
 export function toFiniteNumber(value: Prisma.Decimal | number) {
   const amount = Number(value);
   return Number.isFinite(amount) ? amount : 0;

@@ -32,6 +32,10 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       throw new ApiError(400, "householdId is required");
     }
 
+    if (action !== "archive" && action !== "unarchive") {
+      throw new ApiError(400, "Acción de cuenta inválida.");
+    }
+
     const result =
       action === "unarchive"
         ? await unarchiveAccount(userProfile.id, id, householdId)

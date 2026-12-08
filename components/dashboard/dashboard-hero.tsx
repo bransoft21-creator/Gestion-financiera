@@ -79,7 +79,7 @@ export function DashboardHero({
   const primarySignal = hasData ? getHeroPrimarySignal(metrics, isCurrentMonth) : null;
   const healthSignals = hasData ? buildHealthSignals(metrics, isCurrentMonth).slice(0, 1) : [];
   const incomeLabel = periodStatus === "CLOSED" ? "Total cobrado" : "Ingresos";
-  const expensesLabel = periodStatus === "CLOSED" ? "Total gastado" : "Gastos";
+  const expensesLabel = "Consumo";
   const obligationsLabel = periodStatus === "CLOSED" ? "Compromisos pagados" : "Compromisos";
 
   return (
@@ -121,7 +121,16 @@ export function DashboardHero({
                   {periodStatus === "CLOSED" ? "cerrado" : "próximo"}
                 </span>
               )}
-              {metrics.currencyScope.mixedCurrencies && (
+              {metrics.cashOutflows > 0 && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Salidas de caja <SensitiveAmount value={formatMoney(metrics.cashOutflows, currency)} />
+              {metrics.cardPayments > 0 && (
+                <> · Pagos de tarjeta <SensitiveAmount value={formatMoney(metrics.cardPayments, currency)} /></>
+              )}
+            </p>
+          )}
+
+          {metrics.currencyScope.mixedCurrencies && (
                 <span className="rounded-full border border-border bg-muted/40 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
                   Vista {currency}
                 </span>

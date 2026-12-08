@@ -278,16 +278,15 @@ function AgreementsHero({
   currency,
   onCreate,
 }: {
-  summary?: { totalToReceive: number; totalToPay: number; netPosition: number; activeCount: number; overdueCount: number };
+  summary?: { byCurrency: Partial<Record<CurrencyCode, { totalToReceive: number; totalToPay: number; netPosition: number }>> };
   activeCount: number;
   attentionCount: number;
-  currency: string;
+  currency: CurrencyCode;
   onCreate: () => void;
 }) {
-  const totalToReceive = summary?.totalToReceive ?? 0;
-  const totalToPay = summary?.totalToPay ?? 0;
-  const netPosition = summary?.netPosition ?? 0;
-  const isPositive = netPosition >= 0;
+  const byCurrency = summary?.byCurrency ?? {};
+  const currencies = (["ARS", "USD"] as const).filter((code) => byCurrency[code]);
+  if (currencies.length === 0) currencies.push(currency);
   const headline =
     activeCount === 0
       ? "Sin dinero interpersonal en movimiento."
@@ -318,26 +317,37 @@ function AgreementsHero({
         </Button>
       </div>
 
-      <div className="mt-4 grid grid-cols-[1fr_auto_1fr] items-end gap-3">
-        <div className="min-w-0">
-          <p className="text-[11px] text-muted-foreground">Por cobrar</p>
-          <p className="mt-0.5 truncate text-sm font-semibold tabular-nums text-emerald-400">
-            <SensitiveAmount value={formatMoney(totalToReceive, currency)} />
-          </p>
-        </div>
-        <div className="min-w-0 text-center">
-          <p className="text-[11px] text-muted-foreground">Neto</p>
-          <p className={cn("mt-0.5 truncate text-xl font-semibold tabular-nums", isPositive ? "text-emerald-400" : "text-rose-400")}>
-            <SensitiveAmount value={`${isPositive ? "+" : ""}${formatMoney(netPosition, currency)}`} />
-          </p>
-        </div>
-        <div className="min-w-0 text-right">
-          <p className="text-[11px] text-muted-foreground">Por pagar</p>
-          <p className="mt-0.5 truncate text-sm font-semibold tabular-nums text-amber-400">
-            <SensitiveAmount value={formatMoney(totalToPay, currency)} />
-          </p>
-        </div>
-      </div>
+      {currencies.map((currency) => {
+        const { totalToReceive, totalToPay, netPosition } = byCurrency[currency] ?? {
+          totalToReceive: 0, totalToPay: 0, netPosition: 0,
+        };
+        const isPositive = netPosition >= 0;
+        return (
+          <div key={currency}>
+            <p className="mt-4 text-xs font-semibold text-muted-foreground">{currency}</p>
+            <div className="mt-1 grid grid-cols-[1fr_auto_1fr] items-end gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] text-muted-foreground">Por cobrar</p>
+                <p className="mt-0.5 truncate text-sm font-semibold tabular-nums text-emerald-400">
+                  <SensitiveAmount value={formatMoney(totalToReceive, currency)} />
+                </p>
+              </div>
+              <div className="min-w-0 text-center">
+                <p className="text-[11px] text-muted-foreground">Neto</p>
+                <p className={cn("mt-0.5 truncate text-xl font-semibold tabular-nums", isPositive ? "text-emerald-400" : "text-rose-400")}>
+                  <SensitiveAmount value={`${isPositive ? "+" : ""}${formatMoney(netPosition, currency)}`} />
+                </p>
+              </div>
+              <div className="min-w-0 text-right">
+                <p className="text-[11px] text-muted-foreground">Por pagar</p>
+                <p className="mt-0.5 truncate text-sm font-semibold tabular-nums text-amber-400">
+                  <SensitiveAmount value={formatMoney(totalToPay, currency)} />
+                </p>
+              </div>
+            </div>
+          </div>
+        );
+      })}
 
       {(activeCount > 0 || attentionCount > 0) && (
         <div className="mt-3 flex flex-wrap gap-1.5">

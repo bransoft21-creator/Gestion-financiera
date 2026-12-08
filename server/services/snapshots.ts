@@ -1,10 +1,11 @@
-import { CurrencyCode, DebtStatus, GoalStatus, TransactionOrigin, TransactionStatus, TransactionType } from "@prisma/client";
+import { CurrencyCode, DebtStatus, GoalStatus, TransactionType } from "@prisma/client";
 import { argentinaMonthRangeUtc } from "@/lib/dates";
 import { prisma } from "../../lib/prisma";
 import { assertHouseholdAccess } from "./households";
 import { computeFinancialHealth, computeRealLiabilitySummary, toFiniteNumber } from "./financial-ledger";
 import { traceFinancialSource } from "./financial-debug";
 import { filterCurrency } from "@/lib/finance/currency-safe";
+import { confirmedTransactionWhere, getConsumptionAmount, isConsumption } from "./consumption";
 
 export async function captureMonthlySnapshot(
   userProfileId: string,
@@ -33,16 +34,11 @@ export async function captureMonthlySnapshot(
       prisma.transaction.findMany({
         where: {
           householdId,
-          deletedAt: null,
-          status: { not: TransactionStatus.CANCELED },
+          ...confirmedTransactionWhere,
           occurredAt: { gte: monthStart, lt: nextMonthStart },
-          type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.CARD_PAYMENT] },
-          NOT: [
-            { origin: TransactionOrigin.CARD_SUMMARY },
-            { type: TransactionType.EXPENSE, statementTransactions: { some: { deletedAt: null } } },
-          ],
+          type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
         },
-        select: { type: true, currency: true, amount: true, categoryId: true },
+        select: { type: true, currency: true, amount: true, isHouseholdPayment: true, userShareAmount: true, categoryId: true },
       }),
       prisma.budget.findMany({
         where: { householdId, year, month, deletedAt: null },
@@ -122,15 +118,15 @@ export async function captureMonthlySnapshot(
       .filter((t) => t.type === TransactionType.INCOME)
       .reduce((s, t) => s + toFiniteNumber(t.amount), 0);
     const expenses = currencyTransactions
-      .filter((t) => t.type === TransactionType.EXPENSE || t.type === TransactionType.CARD_PAYMENT)
-      .reduce((s, t) => s + toFiniteNumber(t.amount), 0);
+      .filter(isConsumption)
+      .reduce((s, t) => s + getConsumptionAmount(t), 0);
 
     const expensesByCategoryId = new Map<string, number>();
     for (const t of currencyTransactions) {
       if (t.type === TransactionType.EXPENSE && t.categoryId) {
         expensesByCategoryId.set(
           t.categoryId,
-          (expensesByCategoryId.get(t.categoryId) ?? 0) + toFiniteNumber(t.amount),
+          (expensesByCategoryId.get(t.categoryId) ?? 0) + getConsumptionAmount(t),
         );
       }
     }

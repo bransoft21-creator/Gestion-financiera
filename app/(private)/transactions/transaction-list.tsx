@@ -395,24 +395,21 @@ function TransactionCard({
             {transaction.status === "CANCELED" && (
               <Badge className="h-5 shrink-0 border-border bg-secondary px-2 text-[11px] text-muted-foreground line-through">Cancelada</Badge>
             )}
-            {transaction.sharedTransaction ? (
-              transaction.isHouseholdPayment && transaction.userShareAmount != null ? (
-                <span
-                  className="inline-flex h-5 shrink-0 cursor-default items-center gap-1 rounded-full border border-amber-400/20 bg-amber-400/10 px-2 text-[11px] text-amber-400"
-                  title={`Saldo del hogar: ${formatMoney(Number(transaction.amount) - Number(transaction.userShareAmount), transaction.currency)} · Tu parte: ${formatMoney(Number(transaction.userShareAmount), transaction.currency)} · Total: ${formatMoney(Number(transaction.amount), transaction.currency)}`}
-                >
-                  <Home className="h-3 w-3" aria-hidden="true" />
-                  {formatMoney(Number(transaction.amount) - Number(transaction.userShareAmount), transaction.currency)} en balance
-                </span>
-              ) : (
-                <span
-                  className="inline-flex h-5 shrink-0 cursor-default items-center gap-1 rounded-full border border-teal-500/20 bg-teal-500/10 px-2 text-[11px] text-teal-500"
-                  title={transaction.sharedTransaction.household.name}
-                >
-                  <Home className="h-3 w-3" aria-hidden="true" />
-                  Compartido
-                </span>
-              )
+            {transaction.isHouseholdPayment && transaction.userShareAmount != null ? (
+              <span className="inline-flex min-h-5 flex-wrap items-center gap-x-1 rounded-full border border-amber-400/20 bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-400">
+                <Home className="h-3 w-3" aria-hidden="true" />
+                Total <SensitiveAmount value={formatMoney(Number(transaction.amount), transaction.currency)} />
+                <span aria-hidden="true">·</span>
+                Tu parte <SensitiveAmount value={formatMoney(Number(transaction.userShareAmount), transaction.currency)} />
+              </span>
+            ) : transaction.sharedTransaction ? (
+              <span
+                className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-teal-500/20 bg-teal-500/10 px-2 text-[11px] text-teal-500"
+                title={transaction.sharedTransaction.household.name}
+              >
+                <Home className="h-3 w-3" aria-hidden="true" />
+                Compartido
+              </span>
             ) : null}
           </div>
         </div>

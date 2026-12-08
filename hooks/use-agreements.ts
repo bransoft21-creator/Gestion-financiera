@@ -71,9 +71,7 @@ export type AgreementItem = {
 };
 
 export type AgreementsSummary = {
-  totalToReceive: number;
-  totalToPay: number;
-  netPosition: number;
+  byCurrency: Partial<Record<"ARS" | "USD", { totalToReceive: number; totalToPay: number; netPosition: number }>>;
   activeCount: number;
   overdueCount: number;
 };
@@ -97,7 +95,7 @@ async function fetchAgreements(
     error?: string;
   };
   if (!res.ok) throw new Error(payload.error ?? "No se pudieron cargar los acuerdos.");
-  return payload.data ?? { agreements: [], summary: { totalToReceive: 0, totalToPay: 0, netPosition: 0, activeCount: 0, overdueCount: 0 } };
+  return payload.data ?? { agreements: [], summary: { byCurrency: {}, activeCount: 0, overdueCount: 0 } };
 }
 
 // ---------------------------------------------------------------------------

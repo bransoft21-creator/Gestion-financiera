@@ -1,4 +1,4 @@
-import { DebtStatus, DebtType, Prisma } from "@prisma/client";
+import { type CurrencyCode, DebtStatus, DebtType, Prisma } from "@prisma/client";
 import { prisma } from "../../lib/prisma";
 import { ApiError, NotFoundError } from "../api/errors";
 import type { CreateDebtInput, ListDebtsInput, UpdateDebtInput } from "../schemas/debts";
@@ -56,22 +56,26 @@ export async function listDebts(userProfileId: string, input: ListDebtsInput) {
     orderBy: [{ status: "asc" }, { nextDueDate: "asc" }, { name: "asc" }],
   });
 
-  const totalOutstanding = debts
-    .filter((d) => isCurrentLiability(d.status, Number(d.outstandingAmount)))
-    .reduce((sum, d) => sum + Number(d.outstandingAmount), 0);
+  const outstandingByCurrency: Partial<Record<CurrencyCode, number>> = {};
+  for (const debt of debts) {
+    const amount = Number(debt.outstandingAmount);
+    if (isCurrentLiability(debt.status, amount)) {
+      outstandingByCurrency[debt.currency] = (outstandingByCurrency[debt.currency] ?? 0) + amount;
+    }
+  }
   traceFinancialSource({
     endpoint: "/api/debts",
     householdId: input.householdId,
-    source: "listDebts.totalOutstanding",
-    computed: { totalOutstanding },
+    source: "listDebts.outstandingByCurrency",
+    computed: { ...outstandingByCurrency },
     debts,
   });
 
-  return { debts: debts.map(serializeDebt), totalOutstanding };
+  return { debts: debts.map(serializeDebt), outstandingByCurrency };
 }
 
-export async function createDebt(userProfileId: string, input: CreateDebtInput) {
-  await assertHouseholdAccess(userProfileId, input.householdId);
+export async function createDebt(userProfileId: string, input: CreateDebtInput, db: Prisma.TransactionClient = prisma) {
+  await assertHouseholdAccess(userProfileId, input.householdId, db);
 
   // Debt.CREDIT_CARD records are managed automatically by syncLegacyCreditCards().
   // Manual creation would duplicate the liability already tracked via Account.currentBalance,
@@ -82,7 +86,17 @@ export async function createDebt(userProfileId: string, input: CreateDebtInput) 
 
   const debtState = normalizeDebtState(undefined, input.outstandingAmount);
 
-  const debt = await prisma.debt.create({
+  if (input.accountId) {
+    const account = await db.account.findFirst({
+      where: {
+        id: input.accountId, householdId: input.householdId, currency: input.currency,
+        isArchived: false, deletedAt: null,
+      },
+      select: { id: true },
+    });
+    if (!account) throw new ApiError(400, "La cuenta debe estar activa y usar la moneda de la deuda.");
+  }
+  const debt = await db.debt.create({
     data: {
       householdId: input.householdId,
       createdById: userProfileId,

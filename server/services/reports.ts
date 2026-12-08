@@ -1,14 +1,11 @@
-import { Prisma, TransactionOrigin, TransactionStatus, TransactionType } from "@prisma/client";
+import { type Prisma, TransactionType } from "@prisma/client";
 import { ARGENTINA_TIME_ZONE, argentinaMonthStartUtc } from "@/lib/dates";
 import { prisma } from "../../lib/prisma";
 import type { MonthlyReportInput } from "../schemas/reports";
 import { assertHouseholdAccess } from "./households";
 import { filterCurrency, sumByCurrency } from "@/lib/finance/currency-safe";
 
-const activeTransactionWhere = {
-  deletedAt: null,
-  status: { not: TransactionStatus.CANCELED },
-} satisfies Prisma.TransactionWhereInput;
+import { confirmedTransactionWhere, getConsumptionAmount, isConsumption } from "./consumption";
 
 export async function getMonthlyReport(userProfileId: string, input: MonthlyReportInput) {
   await assertHouseholdAccess(userProfileId, input.householdId);
@@ -26,20 +23,16 @@ export async function getMonthlyReport(userProfileId: string, input: MonthlyRepo
     prisma.transaction.findMany({
       where: {
         householdId: input.householdId,
-        ...activeTransactionWhere,
-        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.CARD_PAYMENT] },
+        ...confirmedTransactionWhere,
+        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
         occurredAt: { gte: rangeStart, lt: rangeEnd },
-        NOT: [
-          { origin: TransactionOrigin.CARD_SUMMARY },
-          { type: TransactionType.EXPENSE, statementTransactions: { some: { deletedAt: null } } },
-        ],
       },
-      select: { type: true, currency: true, amount: true, occurredAt: true },
+      select: { type: true, currency: true, amount: true, isHouseholdPayment: true, userShareAmount: true, occurredAt: true },
     }),
     prisma.transaction.findMany({
       where: {
         householdId: input.householdId,
-        ...activeTransactionWhere,
+        ...confirmedTransactionWhere,
         type: TransactionType.EXPENSE,
         categoryId: { not: null },
         occurredAt: {
@@ -47,7 +40,7 @@ export async function getMonthlyReport(userProfileId: string, input: MonthlyRepo
           lt: monthSlots[monthSlots.length - 1].end,
         },
       },
-      select: { currency: true, amount: true, categoryId: true, category: { select: { id: true, name: true, color: true } } },
+      select: { currency: true, amount: true, isHouseholdPayment: true, userShareAmount: true, categoryId: true, category: { select: { id: true, name: true, color: true } } },
     }),
   ]);
   const currency = household.defaultCurrency;
@@ -65,8 +58,8 @@ export async function getMonthlyReport(userProfileId: string, input: MonthlyRepo
       .reduce((s, t) => s + toFiniteNumber(t.amount), 0);
 
     const expenses = slice
-      .filter((t) => t.type === TransactionType.EXPENSE || t.type === TransactionType.CARD_PAYMENT)
-      .reduce((s, t) => s + toFiniteNumber(t.amount), 0);
+      .filter(isConsumption)
+      .reduce((s, t) => s + getConsumptionAmount(t), 0);
 
     const balance = income - expenses;
     const savings = Math.max(balance, 0);
@@ -80,7 +73,7 @@ export async function getMonthlyReport(userProfileId: string, input: MonthlyRepo
 
   for (const t of scopedCategoryTransactions) {
     if (!t.categoryId || !t.category) continue;
-    const amount = toFiniteNumber(t.amount);
+    const amount = getConsumptionAmount(t);
     totalExpenses += amount;
     const existing = categoryTotals.get(t.categoryId);
     categoryTotals.set(t.categoryId, {

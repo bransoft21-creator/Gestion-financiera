@@ -190,7 +190,10 @@ export function BudgetsClient({ householdId, categories, defaultCurrency = "ARS"
     return categories.filter((category) => !usedCategoryIds.has(category.id));
   }, [budgets, categories, editingBudgetId]);
   const canCreateBudget = editingBudgetId !== null || availableCategories.length > 0;
-  const planSummary = useMemo(() => buildPlanSummary(budgets), [budgets]);
+  const plans = (["ARS", "USD"] as const).map((currency) => ({
+    currency,
+    budgets: budgets.filter((budget) => budget.currency === currency),
+  })).filter((plan) => plan.budgets.length > 0);
   const selectedSuggestions = useMemo(
     () => suggestions.filter((suggestion) => selectedSuggestionIds.includes(suggestion.categoryId)),
     [selectedSuggestionIds, suggestions],
@@ -513,7 +516,10 @@ export function BudgetsClient({ householdId, categories, defaultCurrency = "ARS"
         </motion.div>
 
         <div className="space-y-5">
-          <PlanBriefing summary={planSummary} budgetCount={budgets.length} isLoading={isLoading} />
+          {plans.length > 0 ? plans.map((plan) => (
+            <PlanBriefing key={plan.currency} currency={plan.currency} summary={buildPlanSummary(plan.budgets)}
+              budgetCount={plan.budgets.length} isLoading={isLoading} />
+          )) : <PlanBriefing currency={defaultCurrency} summary={buildPlanSummary([])} budgetCount={0} isLoading={isLoading} />}
 
           <PremiumCard variant="default" className="overflow-hidden">
             <PremiumCardHeader className="pb-4">
@@ -563,10 +569,12 @@ export function BudgetsClient({ householdId, categories, defaultCurrency = "ARS"
 }
 
 function PlanBriefing({
+  currency,
   summary,
   budgetCount,
   isLoading,
 }: {
+  currency: "ARS" | "USD";
   summary: PlanSummary;
   budgetCount: number;
   isLoading: boolean;
@@ -597,7 +605,7 @@ function PlanBriefing({
                 <div className="max-w-2xl">
                   <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-border bg-muted/50 px-3 py-1 text-xs font-semibold text-muted-foreground">
                     <Brain className="h-3.5 w-3.5 text-teal-200" aria-hidden="true" />
-                    Plan inteligente
+                    Plan del mes · {currency}
                   </div>
                   <h2 className="text-balance text-2xl font-semibold leading-tight text-foreground sm:text-3xl">
                     {state.title}
@@ -623,9 +631,9 @@ function PlanBriefing({
               </div>
 
               <div className="mt-5 grid gap-3 sm:grid-cols-3">
-                <PlanMetric icon={Target} label="Intención" value={formatMoney(summary.totalPlanned, "ARS")} />
-                <PlanMetric icon={WalletCards} label="Ritmo actual" value={formatMoney(summary.totalSpent, "ARS")} />
-                <PlanMetric icon={CheckCircle2} label="Margen cuidado" value={formatMoney(summary.totalReserved, "ARS")} />
+                <PlanMetric icon={Target} label="Intención" value={formatMoney(summary.totalPlanned, currency)} />
+                <PlanMetric icon={WalletCards} label="Ritmo actual" value={formatMoney(summary.totalSpent, currency)} />
+                <PlanMetric icon={CheckCircle2} label="Margen cuidado" value={formatMoney(summary.totalReserved, currency)} />
               </div>
             </>
           )}
@@ -785,7 +793,7 @@ function SuggestedPlanPanel({
           <div>
             <p className="text-xs font-semibold uppercase text-muted-foreground">Total sugerido</p>
             <p className="mt-1 text-lg font-semibold tabular-nums text-foreground">
-              <SensitiveAmount value={formatMoney(selectedTotal, "ARS")} />
+              <SensitiveAmount value={formatMoney(selectedTotal, suggestions[0].currency)} />
             </p>
           </div>
           <ActionButton

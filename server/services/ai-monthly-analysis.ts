@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AccountType, PaymentMethod, Prisma, TransactionOrigin, TransactionStatus, TransactionType } from "@prisma/client";
+import { AccountType, PaymentMethod, Prisma, TransactionType } from "@prisma/client";
 import { argentinaMonthRangeUtc, formatArgentinaDateInput } from "@/lib/dates";
 import { prisma } from "@/lib/prisma";
 import { ApiError } from "@/server/api/errors";
@@ -7,6 +7,7 @@ import { captureServerMessage } from "@/lib/observability/server";
 import { estimateTextTokens, recordAiUsage } from "@/server/services/ai-usage";
 import { traceAi, traceUserId } from "@/server/services/ai-trace";
 import { toFiniteNumber } from "./financial-ledger";
+import { confirmedTransactionWhere, getConsumptionAmount, isConsumption } from "./consumption";
 import { assertHouseholdAccess } from "./households";
 import { buildMonthlySystemPrompt } from "@/lib/ai/prompt-governance";
 import { getPeriodStatus } from "@/lib/period-status";
@@ -413,14 +414,9 @@ async function buildCompactInputForMonth(householdId: string, month: string) {
     prisma.transaction.findMany({
       where: {
         householdId,
-        deletedAt: null,
-        status: { not: TransactionStatus.CANCELED },
-        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.CARD_PAYMENT] },
+        ...confirmedTransactionWhere,
+        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
         occurredAt: { gte: start, lt: end },
-        NOT: [
-          { origin: TransactionOrigin.CARD_SUMMARY },
-          { type: TransactionType.EXPENSE, statementTransactions: { some: { deletedAt: null } } },
-        ],
       },
       include: analysisTransactionInclude,
       orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
@@ -428,14 +424,9 @@ async function buildCompactInputForMonth(householdId: string, month: string) {
     prisma.transaction.findMany({
       where: {
         householdId,
-        deletedAt: null,
-        status: { not: TransactionStatus.CANCELED },
-        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.CARD_PAYMENT] },
+        ...confirmedTransactionWhere,
+        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
         occurredAt: { gte: previousStart, lt: previousEnd },
-        NOT: [
-          { origin: TransactionOrigin.CARD_SUMMARY },
-          { type: TransactionType.EXPENSE, statementTransactions: { some: { deletedAt: null } } },
-        ],
       },
       include: analysisTransactionInclude,
       orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
@@ -557,7 +548,7 @@ function buildMonthMetrics({
   currencyScope: AiFinancialAnalysisMetrics["currencyScope"];
 }): AiFinancialAnalysisMetrics {
   const incomeTransactions = transactions.filter((tx) => tx.type === TransactionType.INCOME);
-  const expenseTransactions = transactions.filter((tx) => tx.type === TransactionType.EXPENSE || tx.type === TransactionType.CARD_PAYMENT);
+  const expenseTransactions = transactions.filter(isConsumption);
   const totalIncome = sumAmounts(incomeTransactions);
   const totalExpenses = sumAmounts(expenseTransactions);
   const balance = totalIncome - totalExpenses;
@@ -662,7 +653,7 @@ function buildCategoryChanges(
 }
 
 function sumAmounts(transactions: AnalysisTransaction[]) {
-  return roundMoney(transactions.reduce((total, tx) => total + toFiniteNumber(tx.amount), 0));
+  return roundMoney(transactions.reduce((total, tx) => total + (isConsumption(tx) ? getConsumptionAmount(tx) : toFiniteNumber(tx.amount)), 0));
 }
 
 function groupExpenses(transactions: AnalysisTransaction[], groupBy: "category" | "account") {
@@ -671,7 +662,7 @@ function groupExpenses(transactions: AnalysisTransaction[], groupBy: "category" 
   transactions.forEach((tx) => {
     const name = groupBy === "category" ? tx.category?.name ?? "Sin categoría" : tx.account.name;
     const current = totals.get(name) ?? { name, total: 0, count: 0 };
-    current.total += toFiniteNumber(tx.amount);
+    current.total += getConsumptionAmount(tx);
     current.count += 1;
     totals.set(name, current);
   });

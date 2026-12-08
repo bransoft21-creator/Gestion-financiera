@@ -15,9 +15,11 @@ import { prisma } from "../../lib/prisma";
 import { ApiError, FieldApiError, NotFoundError } from "../api/errors";
 import type { ListCreditCardsInput, PayCardStatementInput } from "../schemas/credit-cards";
 import { assertHouseholdAccess } from "./households";
+import { lockTransaction } from "./transactions";
 import {
   applyBalanceDeltas,
   computeTransactionBalanceDeltas,
+  reduceLegacyLinkedCreditCardDebt,
   toFiniteNumber,
 } from "./financial-ledger";
 
@@ -214,12 +216,19 @@ export async function payCardStatement(
       select: {
         id: true,
         currency: true,
+        type: true,
       },
     });
 
     if (!sourceAccount) {
       throw new FieldApiError(400, "Revisá los campos marcados.", {
         sourceAccountId: "La cuenta origen no existe.",
+      });
+    }
+
+    if (sourceAccount.type === AccountType.CREDIT_CARD || sourceAccount.id === statement.creditCard.accountId) {
+      throw new FieldApiError(400, "Revisá los campos marcados.", {
+        sourceAccountId: "Elegí una cuenta de origen que no sea una tarjeta de crédito.",
       });
     }
 
@@ -306,7 +315,7 @@ export async function payCardStatement(
         },
       }),
       tx.cardStatement.update({
-        where: { id: statement.id },
+        where: { id: statement.id, pendingAmount: statement.pendingAmount, updatedAt: statement.updatedAt },
         data: {
           paidAmount: next.paidAmount,
           pendingAmount: next.pendingAmount,
@@ -894,6 +903,25 @@ async function linkImportedCardTransactionsToStatements({
   return linkedStatements;
 }
 
+const editableStatementStatuses = [
+  CardStatementStatus.OPEN,
+  CardStatementStatus.CLOSED_PENDING_PAYMENT,
+  CardStatementStatus.PARTIALLY_PAID,
+  CardStatementStatus.OVERDUE,
+];
+
+async function getStatementForReconciliation(tx: Prisma.TransactionClient, householdId: string, statementId: string) {
+  const statement = await tx.cardStatement.findFirst({
+    where: { id: statementId, householdId, deletedAt: null },
+    include: { creditCard: { select: { id: true, accountId: true } } },
+  });
+  if (!statement) throw new NotFoundError("Resumen no encontrado.");
+  if (!editableStatementStatuses.some((status) => status === statement.status)) {
+    throw new ApiError(409, "El resumen ya está pagado o archivado.");
+  }
+  return statement;
+}
+
 export async function addManualMovementToStatement(
   userProfileId: string,
   statementId: string,
@@ -901,26 +929,21 @@ export async function addManualMovementToStatement(
 ) {
   await assertHouseholdAccess(userProfileId, input.householdId);
 
-  const statement = await prisma.cardStatement.findFirst({
-    where: { id: statementId, householdId: input.householdId, deletedAt: null },
-    select: {
-      id: true,
-      creditCardId: true,
-      householdId: true,
-      currency: true,
-      creditCard: { select: { id: true, accountId: true } },
-    },
-  });
-
-  if (!statement || !statement.creditCard.accountId) {
-    throw new NotFoundError("Resumen no encontrado o la tarjeta no tiene cuenta vinculada.");
-  }
-
-  const accountId = statement.creditCard.accountId;
-  const amount = new Prisma.Decimal(input.amount);
-  const occurredAt = new Date(input.occurredAt);
-
   await prisma.$transaction(async (tx) => {
+    const statement = await getStatementForReconciliation(tx, input.householdId, statementId);
+    const accountId = statement.creditCard.accountId;
+    if (!accountId) throw new NotFoundError("La tarjeta no tiene cuenta vinculada.");
+
+    const occurredAt = new Date(input.occurredAt);
+    if (Number.isNaN(occurredAt.getTime())) throw new ApiError(400, "Ingresá una fecha válida.");
+    if (input.categoryId) {
+      const category = await tx.category.findFirst({
+        where: { id: input.categoryId, householdId: input.householdId, type: "EXPENSE", isArchived: false, deletedAt: null },
+        select: { id: true },
+      });
+      if (!category) throw new ApiError(400, "Elegí una categoría de gasto válida.");
+    }
+
     const transaction = await tx.transaction.create({
       data: {
         householdId: input.householdId,
@@ -930,31 +953,80 @@ export async function addManualMovementToStatement(
         origin: TransactionOrigin.CARD_SUMMARY,
         status: TransactionStatus.CONFIRMED,
         currency: statement.currency,
-        amount,
+        amount: input.amount,
         description: input.description,
         categoryId: input.categoryId ?? null,
         occurredAt,
       },
-      select: { id: true },
     });
-
-    await tx.statementTransaction.create({
-      data: {
-        householdId: input.householdId,
-        creditCardId: statement.creditCardId,
-        statementId: statement.id,
-        transactionId: transaction.id,
-        description: input.description,
-        currency: statement.currency,
-        amount,
-        occurredAt,
-        categoryId: input.categoryId ?? null,
-        isTax: false,
-      },
-    });
-
+    await createStatementMovement(tx, statement, transaction);
     await applyBalanceDeltas(tx, [{ accountId, delta: -input.amount }]);
   });
+}
+
+export async function linkExistingMovementToStatement(
+  userProfileId: string,
+  statementId: string,
+  input: { householdId: string; transactionId: string },
+) {
+  await assertHouseholdAccess(userProfileId, input.householdId);
+
+  return prisma.$transaction(async (tx) => {
+    await lockTransaction(tx, input.householdId, input.transactionId);
+    const statement = await getStatementForReconciliation(tx, input.householdId, statementId);
+    if (!statement.creditCard.accountId) throw new ApiError(409, "La tarjeta no tiene cuenta vinculada.");
+    const transaction = await tx.transaction.findFirst({
+      where: {
+        id: input.transactionId,
+        householdId: input.householdId,
+        accountId: statement.creditCard.accountId,
+        currency: statement.currency,
+        type: TransactionType.EXPENSE,
+        status: TransactionStatus.CONFIRMED,
+        deletedAt: null,
+        occurredAt: { gte: statement.cycleStartDate, lt: statement.cycleEndDate },
+      },
+    });
+    if (!transaction) throw new NotFoundError("El gasto no pertenece a esta tarjeta, moneda o ciclo.");
+
+    const existing = await tx.statementTransaction.findUnique({ where: { transactionId: transaction.id } });
+    if (existing && !existing.deletedAt) {
+      if (existing.statementId !== statement.id) throw new ApiError(409, "El gasto ya está vinculado a otro resumen.");
+      return existing;
+    }
+
+    return createStatementMovement(tx, statement, transaction, existing?.id);
+  });
+}
+
+async function createStatementMovement(
+  tx: Prisma.TransactionClient,
+  statement: { id: string; householdId: string; creditCardId: string; updatedAt: Date },
+  transaction: ImportedCardTransaction,
+  previousLinkId?: string,
+) {
+  await tx.cardStatement.update({
+    where: { id: statement.id, updatedAt: statement.updatedAt },
+    data: { updatedAt: new Date() },
+    select: { id: true },
+  });
+  const data = {
+    householdId: statement.householdId,
+    creditCardId: statement.creditCardId,
+    statementId: statement.id,
+    transactionId: transaction.id,
+    description: transaction.description,
+    currency: transaction.currency,
+    amount: transaction.amount,
+    occurredAt: transaction.occurredAt,
+    categoryId: transaction.categoryId,
+    installmentNumber: transaction.installmentNumber,
+    totalInstallments: transaction.totalInstallments,
+    isTax: isTaxDescription(transaction.description),
+  };
+  return previousLinkId
+    ? tx.statementTransaction.update({ where: { id: previousLinkId }, data: { ...data, deletedAt: null } })
+    : tx.statementTransaction.create({ data });
 }
 
 export async function markStatementAsPaid(
@@ -963,23 +1035,14 @@ export async function markStatementAsPaid(
   input: { householdId: string },
 ) {
   await assertHouseholdAccess(userProfileId, input.householdId);
-
   const statement = await prisma.cardStatement.findFirst({
     where: { id: statementId, householdId: input.householdId, deletedAt: null },
-    select: { id: true, totalAmount: true },
+    select: { status: true },
   });
-
   if (!statement) throw new NotFoundError("Resumen no encontrado.");
-
-  const totalAmount = toFiniteNumber(statement.totalAmount);
-  await prisma.cardStatement.update({
-    where: { id: statement.id },
-    data: {
-      paidAmount: totalAmount,
-      pendingAmount: 0,
-      status: CardStatementStatus.PAID,
-    },
-  });
+  if (statement.status !== CardStatementStatus.PAID) {
+    throw new ApiError(409, "Registrá el pago del resumen y elegí la cuenta de origen.");
+  }
 }
 
 export async function reconcileStatement(
@@ -989,33 +1052,39 @@ export async function reconcileStatement(
 ) {
   await assertHouseholdAccess(userProfileId, input.householdId);
 
-  const [statement, movementAgg] = await Promise.all([
-    prisma.cardStatement.findFirst({
-      where: { id: statementId, householdId: input.householdId, deletedAt: null },
-      select: { id: true, paidAmount: true, status: true, dueDate: true },
-    }),
-    prisma.statementTransaction.aggregate({
-      where: { statementId, deletedAt: null },
+  await prisma.$transaction(async (tx) => {
+    const statement = await getStatementForReconciliation(tx, input.householdId, statementId);
+    const movementAgg = await tx.statementTransaction.aggregate({
+      where: {
+        statementId,
+        deletedAt: null,
+        OR: [
+          { transactionId: null },
+          { transaction: { deletedAt: null, status: TransactionStatus.CONFIRMED } },
+        ],
+      },
       _sum: { amount: true },
-    }),
-  ]);
+    });
 
-  if (!statement) throw new NotFoundError("Resumen no encontrado.");
+    const movementTotal = toFiniteNumber(movementAgg._sum.amount ?? 0);
+    if (movementTotal <= 0) {
+      throw new ApiError(409, "Vinculá los consumos del resumen antes de ajustar el cierre.");
+    }
 
-  const movementTotal = toFiniteNumber(movementAgg._sum.amount ?? 0);
-  const paidAmount = toFiniteNumber(statement.paidAmount);
-  const pendingAmount = Math.max(movementTotal - paidAmount, 0);
-  const status = getNextStatementStatus({
-    status: statement.status,
-    pendingAmount,
-    paidAmount,
-    dueDate: statement.dueDate,
-    now: new Date(),
-  });
+    const paidAmount = toFiniteNumber(statement.paidAmount);
+    const pendingAmount = Math.max(movementTotal - paidAmount, 0);
+    const status = getNextStatementStatus({
+      status: statement.status,
+      pendingAmount,
+      paidAmount,
+      dueDate: statement.dueDate,
+      now: new Date(),
+    });
 
-  await prisma.cardStatement.update({
-    where: { id: statement.id },
-    data: { totalAmount: movementTotal, pendingAmount, status },
+    await tx.cardStatement.update({
+      where: { id: statement.id, updatedAt: statement.updatedAt },
+      data: { totalAmount: movementTotal, pendingAmount, status },
+    });
   });
 }
 
@@ -1085,32 +1154,6 @@ function compareStatementUrgency(
   const byStatus = rank(a.status) - rank(b.status);
   if (byStatus !== 0) return byStatus;
   return Date.parse(a.dueDate ?? a.cycleEndDate) - Date.parse(b.dueDate ?? b.cycleEndDate);
-}
-
-async function reduceLegacyLinkedCreditCardDebt(
-  tx: Prisma.TransactionClient,
-  input: { accountId: string; amount: number },
-) {
-  const debt = await tx.debt.findFirst({
-    where: {
-      accountId: input.accountId,
-      type: DebtType.CREDIT_CARD,
-      status: { in: [DebtStatus.ACTIVE, DebtStatus.DEFAULTED] },
-      deletedAt: null,
-    },
-    select: { id: true, outstandingAmount: true },
-  });
-
-  if (!debt) return;
-
-  const nextOutstanding = Math.max(toFiniteNumber(debt.outstandingAmount) - input.amount, 0);
-  await tx.debt.update({
-    where: { id: debt.id },
-    data: {
-      outstandingAmount: nextOutstanding,
-      ...(nextOutstanding === 0 ? { status: DebtStatus.PAID } : {}),
-    },
-  });
 }
 
 function getArgentinaCurrentMonth() {

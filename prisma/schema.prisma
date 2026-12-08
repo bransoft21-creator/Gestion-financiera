@@ -231,6 +231,8 @@ enum InvestmentTransactionType {
 }
 
 model UserProfile {
+  integrationGrants     IntegrationGrant[]
+  integrationOperations IntegrationOperation[]
   id         String    @id @default(cuid())
   supabaseId String    @unique
   email      String    @unique
@@ -278,6 +280,8 @@ model UserProfile {
 }
 
 model Household {
+  integrationGrants     IntegrationGrant[]
+  integrationOperations IntegrationOperation[]
   id              String       @id @default(cuid())
   name            String
   avatar          String?
@@ -580,10 +584,11 @@ model RecurringExpense {
 model RecurringExpenseOccurrence {
   id                 String                 @id @default(cuid())
   recurringExpenseId String
-  monthKey           String                 // "2026-05"
+  monthKey           String                 // "2026-05" or a due date for submonthly expenses
   status             RecurringPaymentStatus @default(PENDING)
   paidAt             DateTime?
   transactionId      String?
+  billedPeriod       String?                // "2026-05"
   finalAmount        Decimal?               @db.Decimal(18, 2)
   createdAt          DateTime               @default(now())
   updatedAt          DateTime               @updatedAt
@@ -1167,4 +1172,40 @@ model AiCopilotMessage {
 
   @@index([userId, createdAt])
   @@index([householdId, createdAt])
+}
+
+
+model IntegrationGrant {
+  id            String    @id @default(cuid())
+  userProfileId String
+  householdId   String
+  tokenHash     String    @unique
+  scopes        String[]
+  createdAt     DateTime  @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  user           UserProfile @relation(fields: [userProfileId], references: [id], onDelete: Cascade)
+  household      Household   @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@index([userProfileId, householdId])
+}
+
+model IntegrationOperation {
+  userProfileId  String
+  householdId    String
+  operationId    String
+  action         String
+  requestHash    String
+  resourceId     String?
+  resourceVersion DateTime?
+  previewGrantId String?
+  previewUntil   DateTime?
+  approvedAt     DateTime?
+  result         Json?
+  createdAt      DateTime @default(now())
+  completedAt    DateTime?
+  user           UserProfile @relation(fields: [userProfileId], references: [id], onDelete: Cascade)
+  household      Household   @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@id([userProfileId, householdId, operationId])
 }

@@ -1,5 +1,6 @@
 import { CurrencyCode, RecurrenceFrequency } from "@prisma/client";
 import { z } from "zod";
+import { transactionDateFromInput } from "@/lib/dates";
 import { moneySchema } from "@/lib/money";
 
 const currencyValues = Object.values(CurrencyCode) as [CurrencyCode, ...CurrencyCode[]];
@@ -21,8 +22,8 @@ const createRecurringExpenseBaseSchema = z.object({
   currency: z.enum(currencyValues).default(CurrencyCode.ARS),
   amount: moneySchema(),
   frequency: z.enum(frequencyValues),
-  nextDueDate: z.coerce.date(),
-  endDate: z.coerce.date().optional(),
+  nextDueDate: z.preprocess(transactionDateFromInput, z.date()),
+  endDate: z.preprocess(transactionDateFromInput, z.date()).optional(),
   notes: z.string().trim().max(1000).optional(),
 });
 
@@ -40,7 +41,7 @@ export const updateRecurringExpenseSchema = createRecurringExpenseBaseSchema.par
   householdId: z.string().min(1),
   accountId: z.string().min(1).nullable().optional(),
   categoryId: z.string().min(1).nullable().optional(),
-  endDate: z.coerce.date().nullable().optional(),
+  endDate: z.preprocess(transactionDateFromInput, z.date()).nullable().optional(),
   notes: z.string().trim().max(1000).nullable().optional(),
   isActive: z.boolean().optional(),
 });
@@ -54,6 +55,8 @@ export const payRecurringExpenseSchema = z.object({
   householdId: z.string().min(1),
   accountId: z.string().min(1),
   finalAmount: moneySchema().optional(),
+  billedPeriod: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+  expectedDueDate: z.iso.datetime({ offset: true }).optional(),
   occurredAt: z.string().datetime({ offset: true }),
 });
 

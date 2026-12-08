@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/server/auth/current-user";
 import { getUserPreferences } from "@/server/services/user-preferences";
+import { isIntegrationEnabled } from "@/server/services/integration";
 import { SettingsClient } from "./settings-client";
 
 export default async function SettingsPage() {
@@ -17,5 +18,5 @@ export default async function SettingsPage() {
   const { userProfile } = await getCurrentUser();
   const preferences = await getUserPreferences(userProfile.id);
 
-  return <SettingsClient preferences={preferences} />;
+  return <SettingsClient preferences={preferences} integrationEnabled={isIntegrationEnabled()} />;
 }

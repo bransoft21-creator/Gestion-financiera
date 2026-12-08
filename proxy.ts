@@ -125,6 +125,7 @@ function rateLimitedResponse(windowSeconds: number) {
 // ---------------------------------------------------------------------------
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const isIntegrationCommand = pathname === "/api/integrations/trinity";
   const isPublicAuthPath = PUBLIC_AUTH_PATHS.some((path) => pathname.startsWith(path));
 
   if (
@@ -139,7 +140,7 @@ export async function proxy(request: NextRequest) {
   }
 
   if (pathname.startsWith("/api/")) {
-    if (!isSameOriginMutation(request)) {
+    if (!isIntegrationCommand && !isSameOriginMutation(request)) {
       return NextResponse.json(
         { error: "Solicitud rechazada por protección CSRF." },
         { status: 403 },
@@ -153,6 +154,8 @@ export async function proxy(request: NextRequest) {
       return rateLimitedResponse(policy.windowSeconds);
     }
   }
+
+  if (isIntegrationCommand) return NextResponse.next();
 
   // --- Supabase session refresh ---
   // Required by @supabase/ssr to keep access tokens alive between requests.

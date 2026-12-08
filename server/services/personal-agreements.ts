@@ -2,6 +2,7 @@ import {
   AgreementDirection,
   AgreementEventType,
   AgreementStatus,
+  type CurrencyCode,
   Prisma,
   TransactionStatus,
   TransactionType,
@@ -159,8 +160,7 @@ export async function listAgreements(userProfileId: string, input: ListAgreement
 }
 
 function computeSummary(agreements: ReturnType<typeof serializeAgreement>[]) {
-  let totalToReceive = 0;
-  let totalToPay = 0;
+  const byCurrency: Partial<Record<CurrencyCode, { totalToReceive: number; totalToPay: number; netPosition: number }>> = {};
   let activeCount = 0;
   let overdueCount = 0;
 
@@ -169,17 +169,18 @@ function computeSummary(agreements: ReturnType<typeof serializeAgreement>[]) {
     if (!isActive) continue;
     activeCount++;
     if (a.status === AgreementStatus.OVERDUE) overdueCount++;
+    const totals = byCurrency[a.currency] ?? { totalToReceive: 0, totalToPay: 0, netPosition: 0 };
     if (a.direction === AgreementDirection.LENT || a.direction === AgreementDirection.SHARED) {
-      totalToReceive += a.currentBalance;
+      totals.totalToReceive += a.currentBalance;
     } else {
-      totalToPay += a.currentBalance;
+      totals.totalToPay += a.currentBalance;
     }
+    totals.netPosition = totals.totalToReceive - totals.totalToPay;
+    byCurrency[a.currency] = totals;
   }
 
   return {
-    totalToReceive,
-    totalToPay,
-    netPosition: totalToReceive - totalToPay,
+    byCurrency,
     activeCount,
     overdueCount,
   };

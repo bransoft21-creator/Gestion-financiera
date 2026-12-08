@@ -49,6 +49,7 @@ type Preferences = {
 
 type SettingsClientProps = {
   preferences: Preferences;
+  integrationEnabled: boolean;
 };
 
 const faqs = [
@@ -78,7 +79,7 @@ const faqs = [
   },
   {
     q: "¿Cómo funcionan las categorías?",
-    a: "Las categorías agrupan tus transacciones para reportes y presupuesto. Podés crear las tuyas, editarlas y asignarles ícono y color. Los movimientos sin categoría no afectan el disponible, pero sí distorsionan los reportes.",
+    a: "Las categorías agrupan tus transacciones para reportes y presupuesto. Podés crear las tuyas, editarlas y asignarles ícono y color. Los gastos sin categoría cuentan en el consumo y aparecen como «Sin categoría» en el tablero.",
   },
   {
     q: "¿Meridian reemplaza una planilla de Excel?",
@@ -90,7 +91,7 @@ const faqs = [
   },
 ];
 
-export function SettingsClient({ preferences: initialPrefs }: SettingsClientProps) {
+export function SettingsClient({ preferences: initialPrefs, integrationEnabled }: SettingsClientProps) {
   const router = useRouter();
   const { start: startTutorial } = useTutorial();
   const { updatePreference } = usePreferences();
@@ -106,9 +107,9 @@ export function SettingsClient({ preferences: initialPrefs }: SettingsClientProp
     if (!deleteOpen) return;
     const vv = window.visualViewport;
     if (!vv) return;
+    const el = modalCardRef.current;
+    if (!el) return;
     const adjust = () => {
-      const el = modalCardRef.current;
-      if (!el) return;
       const keyboard = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
       if (keyboard > 0) {
         el.style.bottom = `${keyboard}px`;
@@ -126,8 +127,9 @@ export function SettingsClient({ preferences: initialPrefs }: SettingsClientProp
     return () => {
       vv.removeEventListener("resize", adjust);
       vv.removeEventListener("scroll", adjust);
-      const el = modalCardRef.current;
-      if (el) { el.style.bottom = ""; el.style.maxHeight = ""; el.style.overflowY = ""; }
+      el.style.bottom = "";
+      el.style.maxHeight = "";
+      el.style.overflowY = "";
     };
   }, [deleteOpen]);
   const [isExporting, setIsExporting] = useState(false);
@@ -417,6 +419,10 @@ export function SettingsClient({ preferences: initialPrefs }: SettingsClientProp
 
       {/* ── Datos y privacidad ── */}
       <Section icon={KeyRound} title="Datos y privacidad">
+        {integrationEnabled && (
+          <SettingRow icon={KeyRound} label="Acceso de Trinity" description="Administrá permisos y revisá cambios pendientes."
+            action={<Link href="/settings/trinity" className="rounded-xl border px-3 py-1.5 text-xs font-semibold">Gestionar</Link>} />
+        )}
         <SettingRow
           icon={KeyRound}
           label="Contraseña"
@@ -472,7 +478,7 @@ export function SettingsClient({ preferences: initialPrefs }: SettingsClientProp
         />
         <div className="px-5 py-3">
           <p className="text-xs leading-5 text-muted-foreground">
-            Tus datos son privados y nunca se comparten con terceros. Los exports incluyen timestamp y timezone.
+            Podés controlar qué datos exportás y qué permisos otorgás a una integración. Las exportaciones incluyen fecha y zona horaria.
           </p>
         </div>
       </Section>

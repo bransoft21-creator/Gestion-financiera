@@ -19,6 +19,7 @@ export type RecurringItem = {
   isDueSoon: boolean;
   account: { id: string; name: string } | null;
   category: { id: string; name: string } | null;
+  payments: { id: string; billedPeriod: string | null; paidAt: string | null; amount: number | null }[];
 };
 
 type RecurringFilter = "all" | "active" | "inactive";
@@ -29,11 +30,11 @@ async function fetchRecurring(householdId: string, filter: RecurringFilter) {
   if (filter === "inactive") params.set("isActive", "false");
   const response = await fetch(`/api/recurring-expenses?${params}`);
   const payload = (await response.json()) as {
-    data?: { recurringExpenses: RecurringItem[]; upcomingCount: number };
+    data?: { recurringExpenses: RecurringItem[]; upcomingCount: number; billingPeriodsAvailable: boolean };
     error?: string;
   };
   if (!response.ok) throw new Error(payload.error ?? "No se pudieron cargar los recurrentes.");
-  return payload.data ?? { recurringExpenses: [], upcomingCount: 0 };
+  return payload.data ?? { recurringExpenses: [], upcomingCount: 0, billingPeriodsAvailable: false };
 }
 
 export function useRecurringExpenses(householdId: string, filter: RecurringFilter = "all") {
@@ -156,17 +157,19 @@ export function useDeleteRecurring() {
 
 type PayRecurringInput = {
   householdId: string;
-  item: Pick<RecurringItem, "id" | "name" | "amount" | "currency"> & {
+  item: Pick<RecurringItem, "id" | "name" | "amount" | "currency" | "nextDueDate"> & {
     account: { id: string } | null;
     category: { id: string } | null;
   };
   occurredAt: string;
+  billedPeriod?: string;
+  finalAmount?: number;
 };
 
 export function usePayRecurring() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ householdId, item, occurredAt }: PayRecurringInput) => {
+    mutationFn: async ({ householdId, item, occurredAt, billedPeriod, finalAmount }: PayRecurringInput) => {
       if (!item.account) throw new Error("Asigná una cuenta al recurrente antes de registrar el pago.");
       const response = await fetch(`/api/recurring-expenses/${item.id}/pay`, {
         method: "POST",
@@ -175,6 +178,9 @@ export function usePayRecurring() {
           householdId,
           accountId: item.account.id,
           occurredAt,
+          billedPeriod,
+          finalAmount,
+          expectedDueDate: item.nextDueDate,
         }),
       });
       const payload = (await response.json()) as { data?: { transactionId: string; nextDueDate: string }; error?: string };

@@ -169,6 +169,8 @@ export const listTransactionsSchema = z
     accountId: z.string().min(1).optional(),
     categoryId: z.string().min(1).optional(),
     scope: z.enum(expenseScopes).optional(),
+    currency: z.enum(currencyValues).optional(),
+    amount: moneySchema().optional(),
     type: z.enum(transactionTypeValues).optional(),
     status: z.enum(transactionStatusValues).optional(),
     expenseType: z.enum(expenseTypeValues).optional(),

@@ -28,11 +28,11 @@ async function fetchDebts(householdId: string, statusFilter?: string) {
   if (statusFilter) params.set("status", statusFilter);
   const response = await fetch(`/api/debts?${params}`);
   const payload = (await response.json()) as {
-    data?: { debts: DebtItem[]; totalOutstanding: number };
+    data?: { debts: DebtItem[]; outstandingByCurrency: Partial<Record<DebtItem["currency"], number>> };
     error?: string;
   };
   if (!response.ok) throw new Error(payload.error ?? "No se pudieron cargar las deudas.");
-  return payload.data ?? { debts: [], totalOutstanding: 0 };
+  return payload.data ?? { debts: [], outstandingByCurrency: {} };
 }
 
 export function useDebts(householdId: string, statusFilter?: string) {

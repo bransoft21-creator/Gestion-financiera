@@ -49,6 +49,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
+import { SensitiveAmount } from "@/components/app/sensitive-amount";
 import { z } from "zod";
 import { ActionButton } from "@/components/ui-v2/action-button";
 import {
@@ -118,7 +119,7 @@ type FormState = {
 type FormErrors = Partial<Record<keyof FormState, string>>;
 
 type DebtSummary = {
-  totalOutstanding: number;
+  outstandingByCurrency: Partial<Record<CurrencyCode, number>>;
   active: number;
   defaulted: number;
   urgent: number;
@@ -276,30 +277,36 @@ export function DebtsClient({ householdId, accounts, defaultCurrency = "ARS" }: 
   const [cardPayErrors, setCardPayErrors] = useState<{ sourceAccountId?: string; amount?: string }>({});
 
   const debts = useMemo(() => debtsData?.debts ?? [], [debtsData]);
-  const totalOutstanding = debtsData?.totalOutstanding ?? 0;
 
-  // CC accounts that are NOT linked to any Debt record — shown as virtual items in the list
   const unlinkedCCSummaries = useMemo(
-    () => creditCards.length > 0
-      ? []
-      : ccSummaries.filter((s) => !debts.some((d) => d.accountId === s.id) && Math.abs(s.currentBalance) > 0),
-    [ccSummaries, creditCards.length, debts],
-  );
-  const ccUnlinkedTotal = useMemo(
-    () => unlinkedCCSummaries.reduce((sum, s) => sum + Math.abs(s.currentBalance), 0),
-    [unlinkedCCSummaries],
-  );
-  const cardStatementTotal = useMemo(
-    () => creditCards.reduce((sum, card) => sum + (card.activeStatement?.pendingAmount ?? 0), 0),
-    [creditCards],
+    () => ccSummaries.filter((account) => account.currentBalance < 0 &&
+      !debts.some((debt) => debt.accountId === account.id) &&
+      !creditCards.some((card) => card.accountId === account.id)),
+    [ccSummaries, creditCards, debts],
   );
   const totalItemCount = debts.length + unlinkedCCSummaries.length;
-  const augmentedTotal = totalOutstanding + ccUnlinkedTotal + cardStatementTotal;
 
-  const summary = useMemo(
-    () => buildDebtSummary(debts, creditCards, augmentedTotal, todayMs),
-    [debts, creditCards, augmentedTotal, todayMs],
-  );
+  const summary = useMemo(() => {
+    const outstandingByCurrency = { ...debtsData?.outstandingByCurrency };
+    for (const account of unlinkedCCSummaries) {
+      if (account.currency !== "ARS" && account.currency !== "USD") continue;
+      outstandingByCurrency[account.currency] =
+        (outstandingByCurrency[account.currency] ?? 0) + Math.abs(account.currentBalance);
+    }
+    for (const card of creditCards) {
+      const linkedDebt = debts.find((debt) => debt.type === "CREDIT_CARD" && debt.accountId === card.accountId &&
+        debt.currency === card.currency);
+      const linkedAmount = linkedDebt && ["ACTIVE", "PAUSED", "DEFAULTED"].includes(linkedDebt.status)
+        ? linkedDebt.outstandingAmount : 0;
+      const statements = card.pendingStatements.reduce((total, statement) => total + statement.pendingAmount, 0);
+      const additionalAmount = Math.max(0, Math.max(statements, card.usedAmount) - linkedAmount);
+      if (additionalAmount > 0) {
+        outstandingByCurrency[card.currency] = (outstandingByCurrency[card.currency] ?? 0) + additionalAmount;
+      }
+    }
+    return buildDebtSummary(debts, creditCards, outstandingByCurrency, todayMs);
+  }, [debtsData, debts, creditCards, unlinkedCCSummaries, todayMs]);
+
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -747,6 +754,10 @@ export function DebtsClient({ householdId, accounts, defaultCurrency = "ARS" }: 
         householdId={householdId}
         onClose={() => setActiveStatementIds(null)}
         onMovementAdded={handleMovementAdded}
+        onOpenPayment={accounts.some((account) => account.currency === activeStatementView?.statement.currency &&
+          account.type !== "CREDIT_CARD") && activeStatementView?.card.activeStatement?.id === activeStatementView?.statement.id
+          ? (statement) => { setActiveStatementIds(null); openCardPayment(statement); }
+          : undefined}
       />
 
       <DeleteDebtDialog
@@ -835,9 +846,17 @@ function DebtBriefing({
                 </div>
                 <div className="rounded-[2rem] border border-rose-300/20 bg-rose-400/10 p-4 text-right shadow-[0_24px_80px_rgba(0,0,0,0.28)]">
                   <p className="text-[11px] font-semibold uppercase text-destructive/70">Saldo pendiente</p>
-                  <p className="mt-2 text-2xl font-semibold tabular-nums text-foreground">
-                    {formatMoney(summary.totalOutstanding, "ARS")}
-                  </p>
+                  {Object.keys(summary.outstandingByCurrency).length === 0 ? (
+                    <p className="mt-2 text-sm text-muted-foreground">Sin saldo pendiente</p>
+                  ) : (["ARS", "USD"] as const).map((currency) => {
+                    const amount = summary.outstandingByCurrency[currency];
+                    return amount == null ? null : (
+                      <p key={currency} className="mt-2 text-2xl font-semibold tabular-nums text-foreground">
+                        <span className="mr-2 text-sm">{currency}</span>
+                        <SensitiveAmount value={formatMoney(amount, currency)} />
+                      </p>
+                    );
+                  })}
                   <ActionButton type="button" variant="glass" size="sm" className="mt-3" onClick={onCreate}>
                     <Plus className="h-4 w-4" aria-hidden="true" />
                     Nuevo
@@ -1435,6 +1454,8 @@ type CCTransaction = {
   description: string | null;
   amount: number;
   type: string;
+  currency: CurrencyCode;
+  statementTransactions?: { statementId: string }[];
   occurredAt: string;
   category: { name: string; emoji: string | null } | null;
 };
@@ -1453,20 +1474,26 @@ function StatementMovementsSheet({
   householdId,
   onClose,
   onMovementAdded,
+  onOpenPayment,
 }: {
   view: { card: CreditCardItem; statement: CardStatementItem } | null;
   householdId: string;
   onClose: () => void;
   onMovementAdded?: () => void;
+  onOpenPayment?: (statement: CardStatementItem) => void;
 }) {
   const card = view?.card ?? null;
   const statement = view?.statement ?? null;
   const linkedMovements = statement?.movements ?? [];
   const history = card?.statements ?? [];
   const currency = statement?.currency ?? card?.currency ?? "ARS";
+  const canChangeStatement = statement && !["PAID", "ARCHIVED"].includes(statement.status);
 
-  const [allTransactions, setAllTransactions] = useState<CCTransaction[]>([]);
-  const [fetchingTx, setFetchingTx] = useState(false);
+  const [transactions, setTransactions] = useState<{ statementId: string; items: CCTransaction[] } | null>(null);
+  const accountId = card?.accountId;
+  const statementId = statement?.id;
+  const from = statement?.cycleStartDate.slice(0, 10);
+  const to = statement?.cycleEndDate.slice(0, 10);
 
   const [expenseCategories, setExpenseCategories] = useState<SimpleCategoryOption[]>([]);
   const [showAddForm, setShowAddForm] = useState(false);
@@ -1476,26 +1503,19 @@ function StatementMovementsSheet({
   const [isReconciling, setIsReconciling] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    if (!view || !view.card.accountId) {
-      setAllTransactions([]);
-      return;
-    }
-    setFetchingTx(true);
-    const params = new URLSearchParams({
-      householdId,
-      accountId: view.card.accountId,
-      from: view.statement.cycleStartDate.slice(0, 10),
-      to: view.statement.cycleEndDate.slice(0, 10),
-      limit: "100",
-    });
-    fetch(`/api/transactions?${params}`)
-      .then((r) => r.json() as Promise<{ data?: { data?: CCTransaction[] } }>)
-      .then((payload) => { if (!cancelled) setAllTransactions(payload.data?.data ?? []); })
-      .catch(() => { if (!cancelled) setAllTransactions([]); })
-      .finally(() => { if (!cancelled) setFetchingTx(false); });
-    return () => { cancelled = true; };
-  }, [view, householdId]);
+    if (!statementId || !accountId || !from || !to) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ householdId, accountId, from, to, limit: "100", type: "EXPENSE", status: "CONFIRMED" });
+    fetch(`/api/transactions?${params}`, { signal: controller.signal })
+      .then((res) => res.json() as Promise<{ data?: { data?: CCTransaction[] } }>)
+      .then((payload) => {
+        if (!controller.signal.aborted) setTransactions({ statementId, items: payload.data?.data ?? [] });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setTransactions({ statementId, items: [] });
+      });
+    return () => controller.abort();
+  }, [accountId, from, householdId, statementId, to]);
 
   useEffect(() => {
     if (!view) return;
@@ -1511,7 +1531,7 @@ function StatementMovementsSheet({
       description: "",
       amount: prefillAmount != null ? String(prefillAmount) : "",
       categoryId: expenseCategories[0]?.id ?? "",
-      occurredAt: statement?.cycleEndDate.slice(0, 10) ?? formatArgentinaDateInput(),
+      occurredAt: statement ? formatArgentinaDateInput(new Date(new Date(statement.cycleEndDate).getTime() - 1)) : formatArgentinaDateInput(),
     });
     setAddErrors({});
     setShowAddForm(true);
@@ -1540,26 +1560,29 @@ function StatementMovementsSheet({
     }
   }
 
-  async function handleMarkAsPaid() {
+  async function handleLinkMovement(transactionId: string) {
     if (!statement) return;
-    setIsReconciling(true);
+    setIsSavingMovement(true);
     try {
-      const res = await fetch(`/api/card-statements/${statement.id}/mark-paid`, {
+      const response = await fetch(`/api/card-statements/${statement.id}/transactions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ householdId }),
+        body: JSON.stringify({ householdId, transactionId }),
       });
-      if (!res.ok) {
-        const payload = await res.json() as { error?: string };
-        toast.error(payload.error ?? "No se pudo marcar como pagado.");
+      if (!response.ok) {
+        const payload = await response.json() as { error?: string };
+        toast.error(payload.error ?? "No se pudo vincular el gasto.");
         return;
       }
+      setTransactions((current) => current?.statementId === statement.id
+        ? { ...current, items: current.items.filter((item) => item.id !== transactionId) }
+        : current);
       onMovementAdded?.();
-      toast.success("Resumen marcado como pagado.");
+      toast.success("Gasto vinculado al resumen.");
     } catch {
       toast.error("Error de conexión. Intentá de nuevo.");
     } finally {
-      setIsReconciling(false);
+      setIsSavingMovement(false);
     }
   }
 
@@ -1594,17 +1617,6 @@ function StatementMovementsSheet({
       }
       setShowAddForm(false);
       // Re-fetch transactions to show the new movement
-      const params = new URLSearchParams({
-        householdId,
-        accountId: view!.card.accountId!,
-        from: statement.cycleStartDate.slice(0, 10),
-        to: statement.cycleEndDate.slice(0, 10),
-        limit: "100",
-      });
-      const txPayload = await fetch(`/api/transactions?${params}`)
-        .then((r) => r.json() as Promise<{ data?: { data?: CCTransaction[] } }>);
-      setAllTransactions(txPayload.data?.data ?? []);
-      // Invalidate TanStack Query so activeStatementView derives fresh data
       onMovementAdded?.();
       toast.success("Movimiento agregado al resumen.");
     } catch {
@@ -1615,10 +1627,14 @@ function StatementMovementsSheet({
   }
 
   const linkedTransactionIds = new Set(linkedMovements.map((movement) => movement.transactionId).filter(Boolean));
-  const unassignedTransactions = allTransactions.filter((tx) => !linkedTransactionIds.has(tx.id));
+  const unassignedTransactions = (transactions?.statementId === statementId ? transactions?.items ?? [] : []).filter((tx) =>
+    tx.type === "EXPENSE" && tx.currency === currency && !linkedTransactionIds.has(tx.id) &&
+    !tx.statementTransactions?.length &&
+    !!statement && new Date(tx.occurredAt) < new Date(statement.cycleEndDate),
+  );
   const movements = linkedMovements;
   const movementCount = statement?.transactionCount ?? linkedMovements.length;
-  const fetching = fetchingTx;
+  const fetching = !!accountId && transactions?.statementId !== statementId;
 
   return (
     <AppFormPanel
@@ -1649,19 +1665,15 @@ function StatementMovementsSheet({
             <X className="h-5 w-5" aria-hidden="true" />
           </ActionButton>
         </div>
-        {statement && statement.pendingAmount > 0 && !["PAID", "ARCHIVED"].includes(statement.status) ? (
+        {statement && onOpenPayment && statement.pendingAmount > 0 && canChangeStatement ? (
           <div className="border-t border-border px-5 pb-4 pt-3 sm:px-6">
             <ActionButton
               type="button"
               variant="glass"
               size="sm"
-              disabled={isReconciling}
-              onClick={handleMarkAsPaid}
+              onClick={() => onOpenPayment(statement)}
             >
-              {isReconciling
-                ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                : <CheckCircle2 className="h-4 w-4 text-emerald-200" aria-hidden="true" />}
-              Ya pagué esta tarjeta (registrar pago)
+              Registrar pago
             </ActionButton>
           </div>
         ) : null}
@@ -1680,7 +1692,7 @@ function StatementMovementsSheet({
               />
             </div>
 
-            {!statement.isReconciled ? (
+            {canChangeStatement && !statement.isReconciled ? (
               <div className="space-y-2 rounded-[1.5rem] border border-amber-300/20 bg-amber-300/10 p-3">
                 <p className="text-sm leading-6 text-amber-100">
                   Diferencia de{" "}
@@ -1702,7 +1714,7 @@ function StatementMovementsSheet({
                     type="button"
                     variant="glass"
                     size="sm"
-                    disabled={isReconciling}
+                    disabled={isReconciling || movementCount === 0}
                     className="h-7 border-amber-300/30 px-3 text-[11px] text-amber-100"
                     onClick={handleReconcile}
                   >
@@ -1713,6 +1725,26 @@ function StatementMovementsSheet({
               </div>
             ) : null}
 
+            {canChangeStatement && unassignedTransactions.length > 0 && (
+              <div className="space-y-2 rounded-[1.5rem] border border-border bg-muted/20 p-3">
+                <h3 className="text-sm font-semibold">Gastos del ciclo sin vincular</h3>
+                {unassignedTransactions.map((transaction) => (
+                  <div key={transaction.id} className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm">{transaction.description ?? "Gasto de tarjeta"}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {formatDate(transaction.occurredAt)} · <SensitiveAmount value={formatMoney(Number(transaction.amount), currency)} />
+                      </p>
+                    </div>
+                    <ActionButton type="button" variant="glass" size="sm" disabled={isSavingMovement}
+                      onClick={() => void handleLinkMovement(transaction.id)}>
+                      Vincular
+                    </ActionButton>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div className="rounded-[1.5rem] border border-border bg-muted/20 p-3">
               <div className="mb-2 flex items-center justify-between gap-3">
                 <p className="text-xs font-semibold uppercase text-muted-foreground">
@@ -1722,7 +1754,7 @@ function StatementMovementsSheet({
                   <span className="text-xs text-muted-foreground">
                     {fetching ? "…" : movementCount}
                   </span>
-                  {card?.accountId ? (
+                  {card?.accountId && canChangeStatement ? (
                     <ActionButton
                       type="button"
                       variant="glass"
@@ -1857,11 +1889,6 @@ function StatementMovementsSheet({
                       </p>
                     </div>
                   ))}
-                  {unassignedTransactions.length > 0 ? (
-                    <div className="rounded-2xl border border-amber-300/20 bg-amber-300/10 p-3 text-xs leading-5 text-amber-100">
-                      Hay {unassignedTransactions.length} movimiento{unassignedTransactions.length === 1 ? "" : "s"} de la cuenta dentro del período que no está{unassignedTransactions.length === 1 ? "" : "n"} asignado{unassignedTransactions.length === 1 ? "" : "s"} a este resumen.
-                    </div>
-                  ) : null}
                   {card?.accountId ? (
                     <div className="mt-1 flex justify-center">
                       <Link
@@ -2289,7 +2316,7 @@ function DeleteDebtDialog({
 function buildDebtSummary(
   debts: DebtItem[],
   cards: CreditCardItem[],
-  totalOutstanding: number,
+  outstandingByCurrency: Partial<Record<CurrencyCode, number>>,
   todayMs: number,
 ): DebtSummary {
   const activeDebts = debts.filter((debt) => debt.status === "ACTIVE");
@@ -2334,7 +2361,7 @@ function buildDebtSummary(
   });
 
   return {
-    totalOutstanding,
+    outstandingByCurrency,
     active: activeDebts.length,
     defaulted: debts.filter((debt) => debt.status === "DEFAULTED").length,
     urgent: debtUrgent + cardUrgent,
@@ -2454,7 +2481,7 @@ function formatStatementPeriod(statement: CardStatementItem) {
     month: "short",
     year: "numeric",
     timeZone: "UTC",
-  }).format(new Date(statement.cycleEndDate));
+  }).format(new Date(Date.UTC(statement.periodYear, statement.periodMonth - 1, 1)));
   return statement.dueDate ? `${month} · vence ${formatDate(statement.dueDate)}` : month;
 }
 

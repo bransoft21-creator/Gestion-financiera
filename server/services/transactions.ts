@@ -1,4 +1,4 @@
-import { AccountType, CardStatementStatus, DebtStatus, DebtType, HouseholdKind, HouseholdMemberStatus, Prisma, TransactionStatus, TransactionType } from "@prisma/client";
+import { AccountType, CardStatementStatus, type CurrencyCode, DebtStatus, DebtType, HouseholdKind, HouseholdMemberStatus, Prisma, TransactionStatus, TransactionType } from "@prisma/client";
 import { argentinaMonthKey, nextArgentinaDayStart } from "@/lib/dates";
 import { getExpenseCategoryScopes, type ExpenseScope } from "@/lib/expense-scope";
 import { prisma } from "../../lib/prisma";
@@ -14,6 +14,7 @@ import {
   computeTransactionBalanceDeltas,
   computeTransactionLinkedEntityEffects,
   reverseBalanceDeltas,
+  reduceLegacyLinkedCreditCardDebt,
   reverseLinkedEntityEffects,
   getDebtPaymentAmountError,
   toFiniteNumber,
@@ -27,11 +28,12 @@ import { assertHouseholdAccess } from "./households";
 export async function createTransaction(
   userProfileId: string,
   input: CreateTransactionInput,
+  db?: Prisma.TransactionClient,
 ) {
-  await assertHouseholdAccess(userProfileId, input.householdId);
+  await assertHouseholdAccess(userProfileId, input.householdId, db);
 
   if (input.clientRequestId) {
-    const existing = await prisma.transaction.findUnique({
+    const existing = await (db ?? prisma).transaction.findUnique({
       where: { clientRequestId: input.clientRequestId },
       include: transactionInclude,
     });
@@ -64,116 +66,119 @@ export async function createTransaction(
     throw new ApiError(400, "goalId es requerido para contribuciones a meta");
   }
 
-  await assertTransactionReferencesBelongToHousehold(input.householdId, input);
+  await assertTransactionReferencesBelongToHousehold(input.householdId, input, db);
+
+  const create = async (tx: Prisma.TransactionClient) => {
+    if (input.type === TransactionType.DEBT_PAYMENT) {
+      await assertDebtPaymentAllowed(tx, input);
+    }
+
+    const accounts = await validatePostingAccounts(tx, input.householdId, input);
+    const resolvedType = input.type === TransactionType.TRANSFER && accounts.destination?.type === AccountType.CREDIT_CARD
+      ? TransactionType.CARD_PAYMENT
+      : input.type;
+
+    const transaction = await tx.transaction.create({
+      data: {
+        householdId: input.householdId,
+        createdById: userProfileId,
+        accountId: input.accountId,
+        transferAccountId: input.transferAccountId,
+        categoryId: input.categoryId,
+        goalId: input.goalId,
+        debtId: input.debtId,
+        investmentTransactionId: input.investmentTransactionId,
+        clientRequestId: input.clientRequestId,
+        type: resolvedType,
+        status: input.status,
+        currency: input.currency,
+        amount: input.amount,
+        transferAmount: input.transferAmount,
+        description: input.description,
+        notes: input.notes,
+        expenseType: input.expenseType,
+        origin: input.origin,
+        paymentMethod: input.paymentMethod,
+        isInstallment: input.isInstallment,
+        installmentNumber: input.installmentNumber,
+        totalInstallments: input.totalInstallments,
+        isRecurring: input.isRecurring,
+        occurredAt: input.occurredAt,
+      },
+      include: transactionInclude,
+    });
+
+    await applyBalanceDeltas(
+      tx,
+      computeTransactionBalanceDeltas({
+        type: transaction.type,
+        status: transaction.status,
+        accountId: transaction.accountId,
+        transferAccountId: transaction.transferAccountId,
+        amount: transaction.amount,
+        transferAmount: transaction.transferAmount,
+      }),
+    );
+
+    await applyLinkedEntityEffects(
+      tx,
+      computeTransactionLinkedEntityEffects({
+        type: transaction.type,
+        status: transaction.status,
+        debtId: transaction.debtId,
+        goalId: transaction.goalId,
+        amount: transaction.amount,
+      }),
+    );
+
+    await applyAccountLinkedDebtCharge(tx, transaction.accountId, transaction.type, transaction.status, transaction.amount, 1);
+
+    if (
+      transaction.type === TransactionType.CARD_PAYMENT &&
+      transaction.transferAccountId &&
+      transaction.status === TransactionStatus.CONFIRMED
+    ) {
+      await applyCardStatementPaymentFromTransfer(tx, {
+        ccAccountId: transaction.transferAccountId,
+        householdId: transaction.householdId,
+        sourceAccountId: transaction.accountId,
+        transactionId: transaction.id,
+        currency: transaction.currency,
+        amount: toFiniteNumber(transaction.amount),
+        now: transaction.occurredAt,
+      });
+      await reduceLegacyLinkedCreditCardDebt(tx, {
+        accountId: transaction.transferAccountId,
+        amount: toFiniteNumber(transaction.amount),
+      });
+    }
+
+    // When the user marks a transaction as recurring and it has a category,
+    // auto-create a RecurringExpenseOccurrence so the recurring expense is
+    // excluded from upcomingObligations in the dashboard. This prevents the
+    // double-counting bug where a manually-entered payment still shows as an
+    // upcoming obligation because no occurrence record was created.
+    if (
+      transaction.type === TransactionType.EXPENSE &&
+      transaction.status === TransactionStatus.CONFIRMED &&
+      input.isRecurring &&
+      transaction.categoryId
+    ) {
+      await autoLinkRecurringOccurrence(tx, {
+        householdId: transaction.householdId,
+        categoryId: transaction.categoryId,
+        transactionId: transaction.id,
+        amount: toFiniteNumber(transaction.amount),
+        occurredAt: transaction.occurredAt,
+      });
+    }
+
+    return transaction;
+  };
+  if (db) return create(db);
 
   try {
-    return await prisma.$transaction(async (tx) => {
-      if (input.type === TransactionType.DEBT_PAYMENT) {
-        await assertDebtPaymentAllowed(tx, input);
-      }
-
-      // Silently upgrade TRANSFER→CC to CARD_PAYMENT so it appears in P&L
-      let resolvedType = input.type;
-      if (input.type === TransactionType.TRANSFER && input.transferAccountId) {
-        const destAccount = await tx.account.findFirst({
-          where: { id: input.transferAccountId, householdId: input.householdId, deletedAt: null },
-          select: { type: true },
-        });
-        if (destAccount?.type === AccountType.CREDIT_CARD) {
-          resolvedType = TransactionType.CARD_PAYMENT;
-        }
-      }
-
-      const transaction = await tx.transaction.create({
-        data: {
-          householdId: input.householdId,
-          createdById: userProfileId,
-          accountId: input.accountId,
-          transferAccountId: input.transferAccountId,
-          categoryId: input.categoryId,
-          goalId: input.goalId,
-          debtId: input.debtId,
-          investmentTransactionId: input.investmentTransactionId,
-          clientRequestId: input.clientRequestId,
-          type: resolvedType,
-          status: input.status,
-          currency: input.currency,
-          amount: input.amount,
-          transferAmount: input.transferAmount,
-          description: input.description,
-          notes: input.notes,
-          expenseType: input.expenseType,
-          origin: input.origin,
-          paymentMethod: input.paymentMethod,
-          isInstallment: input.isInstallment,
-          installmentNumber: input.installmentNumber,
-          totalInstallments: input.totalInstallments,
-          isRecurring: input.isRecurring,
-          occurredAt: input.occurredAt,
-        },
-        include: transactionInclude,
-      });
-
-      await applyBalanceDeltas(
-        tx,
-        computeTransactionBalanceDeltas({
-          type: transaction.type,
-          status: transaction.status,
-          accountId: transaction.accountId,
-          transferAccountId: transaction.transferAccountId,
-          amount: transaction.amount,
-          transferAmount: transaction.transferAmount,
-        }),
-      );
-
-      await applyLinkedEntityEffects(
-        tx,
-        computeTransactionLinkedEntityEffects({
-          type: transaction.type,
-          status: transaction.status,
-          debtId: transaction.debtId,
-          goalId: transaction.goalId,
-          amount: transaction.amount,
-        }),
-      );
-
-      await applyAccountLinkedDebtCharge(tx, transaction.accountId, transaction.type, transaction.status, transaction.amount, 1);
-
-      if (
-        (transaction.type === TransactionType.TRANSFER || transaction.type === TransactionType.CARD_PAYMENT) &&
-        transaction.transferAccountId &&
-        transaction.status === TransactionStatus.CONFIRMED
-      ) {
-        await applyCardStatementPaymentFromTransfer(tx, {
-          ccAccountId: transaction.transferAccountId,
-          householdId: transaction.householdId,
-          amount: toFiniteNumber(transaction.transferAmount ?? transaction.amount),
-          now: transaction.occurredAt,
-        });
-      }
-
-      // When the user marks a transaction as recurring and it has a category,
-      // auto-create a RecurringExpenseOccurrence so the recurring expense is
-      // excluded from upcomingObligations in the dashboard. This prevents the
-      // double-counting bug where a manually-entered payment still shows as an
-      // upcoming obligation because no occurrence record was created.
-      if (
-        transaction.type === TransactionType.EXPENSE &&
-        transaction.status === TransactionStatus.CONFIRMED &&
-        input.isRecurring &&
-        transaction.categoryId
-      ) {
-        await autoLinkRecurringOccurrence(tx, {
-          householdId: transaction.householdId,
-          categoryId: transaction.categoryId,
-          transactionId: transaction.id,
-          amount: toFiniteNumber(transaction.amount),
-          occurredAt: transaction.occurredAt,
-        });
-      }
-
-      return transaction;
-    });
+    return await prisma.$transaction(create);
   } catch (error) {
     if (
       input.clientRequestId &&
@@ -203,6 +208,8 @@ export async function listTransactions(
   const where: Prisma.TransactionWhereInput = {
     householdId: input.householdId,
     accountId: input.accountId,
+    currency: input.currency,
+    amount: input.amount,
     categoryId: await getCategoryFilter(input.householdId, input.categoryId, input.scope),
     type: input.scope ? TransactionType.EXPENSE : input.type,
     status: input.status ?? { not: TransactionStatus.CANCELED },
@@ -276,14 +283,16 @@ export async function updateTransaction(
   userProfileId: string,
   transactionId: string,
   input: UpdateTransactionInput,
+  db?: Prisma.TransactionClient,
 ) {
-  await assertHouseholdAccess(userProfileId, input.householdId);
+  await assertHouseholdAccess(userProfileId, input.householdId, db);
   if (input.sharedHouseholdId !== undefined || input.splitConfig !== undefined) {
     throw new ApiError(410, "La gestión de hogares compartidos está archivada.");
   }
-  await assertTransactionReferencesBelongToHousehold(input.householdId, input);
+  await assertTransactionReferencesBelongToHousehold(input.householdId, input, db);
 
-  return prisma.$transaction(async (tx) => {
+  const update = async (tx: Prisma.TransactionClient) => {
+    await lockTransaction(tx, input.householdId, transactionId);
     const current = await tx.transaction.findFirst({
       where: { id: transactionId, householdId: input.householdId, deletedAt: null },
       include: {
@@ -292,6 +301,10 @@ export async function updateTransaction(
     });
 
     if (!current) throw new NotFoundError("Transaction not found");
+    await assertTransactionCanBeChanged(tx, transactionId);
+    if (current.type === TransactionType.CARD_PAYMENT) {
+      throw new ApiError(409, "Revisá este pago desde el resumen de la tarjeta.");
+    }
 
     // Compute the fully-merged final state for cross-field validation.
     const newType = input.type ?? current.type;
@@ -316,6 +329,19 @@ export async function updateTransaction(
       throw new ApiError(400, "goalId es requerido para contribuciones a meta");
     }
 
+    const accounts = await validatePostingAccounts(tx, input.householdId, {
+      type: newType,
+      accountId: newAccountId,
+      transferAccountId: newTransferAccountId,
+      currency: input.currency ?? current.currency,
+      amount: input.amount ?? current.amount,
+      transferAmount: input.transferAmount ?? current.transferAmount,
+    });
+    if (newType === TransactionType.CARD_PAYMENT ||
+        (newType === TransactionType.TRANSFER && accounts.destination?.type === AccountType.CREDIT_CARD)) {
+      throw new ApiError(409, "Registrá el pago desde el resumen de la tarjeta.");
+    }
+
     if (newType === TransactionType.DEBT_PAYMENT) {
       const nextAmount = input.amount ?? current.amount;
       const previousDebtCredit =
@@ -327,6 +353,7 @@ export async function updateTransaction(
         householdId: input.householdId,
         debtId: newDebtId,
         amount: nextAmount,
+        currency: input.currency ?? current.currency,
       }, previousDebtCredit);
     }
 
@@ -428,7 +455,8 @@ export async function updateTransaction(
     }
 
     return updated;
-  });
+  };
+  return db ? update(db) : prisma.$transaction(update);
 }
 
 // ---------------------------------------------------------------------------
@@ -469,6 +497,7 @@ async function autoLinkRecurringOccurrence(
   if (!match) return;
 
   await tx.recurringExpenseOccurrence.upsert({
+    select: { id: true },
     where: { recurringExpenseId_monthKey: { recurringExpenseId: match.id, monthKey } },
     update: { status: "PAID", paidAt: new Date(), transactionId: input.transactionId, finalAmount: input.amount },
     create: {
@@ -484,7 +513,7 @@ async function autoLinkRecurringOccurrence(
 
 async function assertDebtPaymentAllowed(
   tx: Prisma.TransactionClient,
-  input: { householdId: string; debtId?: string | null; amount?: Prisma.Decimal | number | null },
+  input: { householdId: string; debtId?: string | null; amount?: Prisma.Decimal | number | null; currency: CurrencyCode },
   previousDebtCredit: Prisma.Decimal | number = 0,
 ) {
   if (!input.debtId) {
@@ -508,12 +537,19 @@ async function assertDebtPaymentAllowed(
     select: {
       outstandingAmount: true,
       status: true,
+      currency: true,
     },
   });
 
   if (!debt) {
     throw new FieldApiError(400, "Revisá los campos marcados.", {
       debtId: "La deuda seleccionada no existe.",
+    });
+  }
+
+  if (debt.currency !== input.currency) {
+    throw new FieldApiError(400, "Revisá los campos marcados.", {
+      debtId: "La deuda y el pago deben usar la misma moneda.",
     });
   }
 
@@ -585,15 +621,21 @@ export async function deleteTransaction(
   userProfileId: string,
   transactionId: string,
   householdId: string,
+  db?: Prisma.TransactionClient,
 ) {
-  await assertHouseholdAccess(userProfileId, householdId);
+  await assertHouseholdAccess(userProfileId, householdId, db);
 
-  return prisma.$transaction(async (tx) => {
+  const remove = async (tx: Prisma.TransactionClient) => {
+    await lockTransaction(tx, householdId, transactionId);
     const current = await tx.transaction.findFirst({
       where: { id: transactionId, householdId, deletedAt: null },
     });
 
     if (!current) throw new NotFoundError("Transaction not found");
+    await assertTransactionCanBeChanged(tx, transactionId);
+    if (current.type === TransactionType.CARD_PAYMENT) {
+      throw new ApiError(409, "Revisá este pago desde el resumen de la tarjeta.");
+    }
 
     // 1. Revert balance and side effects.
     await applyBalanceDeltas(
@@ -632,7 +674,8 @@ export async function deleteTransaction(
       where: { id: transactionId },
       data: { deletedAt: new Date() },
     });
-  });
+  };
+  return db ? remove(db) : prisma.$transaction(remove);
 }
 
 // ---------------------------------------------------------------------------
@@ -675,6 +718,7 @@ async function applyAccountLinkedDebtCharge(
 // ---------------------------------------------------------------------------
 
 const transactionInclude = {
+  statementTransactions: { where: { deletedAt: null }, select: { statementId: true } },
   account: true,
   transferAccount: true,
   category: true,
@@ -703,44 +747,116 @@ const transactionInclude = {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+export async function restoreDeletedExpense(
+  userProfileId: string,
+  householdId: string,
+  transactionId: string,
+  tx: Prisma.TransactionClient,
+) {
+  await assertHouseholdAccess(userProfileId, householdId, tx);
+  await lockTransaction(tx, householdId, transactionId);
+  const transaction = await tx.transaction.findFirst({
+    where: { id: transactionId, householdId, type: TransactionType.EXPENSE, deletedAt: { not: null } },
+  });
+  if (!transaction) throw new NotFoundError("Gasto eliminado no encontrado.");
+  await assertTransactionCanBeChanged(tx, transactionId);
+  const restored = await tx.transaction.update({ where: { id: transactionId }, data: { deletedAt: null } });
+  await applyBalanceDeltas(tx, computeTransactionBalanceDeltas(restored));
+  await applyAccountLinkedDebtCharge(tx, restored.accountId, restored.type, restored.status, restored.amount, 1);
+  return restored;
+}
+
+export async function lockTransaction(tx: Prisma.TransactionClient, householdId: string, transactionId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "id" = ${transactionId} AND "householdId" = ${householdId} FOR UPDATE`;
+}
+
+export async function assertTransactionCanBeChanged(tx: Prisma.TransactionClient, transactionId: string) {
+  const [statement, cardPayment, recurring, agreement] = await Promise.all([
+    tx.statementTransaction.findFirst({ where: { transactionId, deletedAt: null }, select: { id: true } }),
+    tx.cardPayment.findFirst({ where: { transactionId, deletedAt: null }, select: { id: true } }),
+    tx.recurringExpenseOccurrence.findFirst({ where: { transactionId }, select: { id: true } }),
+    tx.agreementEvent.findFirst({ where: { transactionId }, select: { id: true } }),
+  ]);
+  if (statement || cardPayment || recurring || agreement) {
+    throw new ApiError(409, "Este movimiento está vinculado a un resumen, recurrente o acuerdo. Gestioná el vínculo antes de modificarlo.");
+  }
+}
+
+async function validatePostingAccounts(tx: Prisma.TransactionClient, householdId: string, input: {
+  type: TransactionType;
+  accountId: string;
+  transferAccountId?: string | null;
+  currency: CurrencyCode;
+  amount: Prisma.Decimal | number;
+  transferAmount?: Prisma.Decimal | number | null;
+}) {
+  const transfers = input.type === TransactionType.TRANSFER || input.type === TransactionType.CARD_PAYMENT;
+  const accounts = await tx.account.findMany({
+    where: {
+      householdId, deletedAt: null, id: { in: transfers && input.transferAccountId
+        ? [input.accountId, input.transferAccountId] : [input.accountId] },
+    },
+    select: { id: true, currency: true, type: true },
+  });
+  const source = accounts.find((account) => account.id === input.accountId);
+  const destination = transfers ? accounts.find((account) => account.id === input.transferAccountId) : undefined;
+  if (source?.currency !== input.currency) {
+    throw new FieldApiError(400, "Revisá los campos marcados.", { accountId: "La cuenta debe usar la moneda del movimiento." });
+  }
+  if (transfers && !destination) throw new ApiError(400, "Elegí una cuenta de destino válida.");
+  if (input.type === TransactionType.CARD_PAYMENT && destination?.type !== AccountType.CREDIT_CARD) {
+    throw new ApiError(400, "Elegí una tarjeta como cuenta de destino.");
+  }
+  if (destination?.type === AccountType.CREDIT_CARD && (source.type === AccountType.CREDIT_CARD ||
+      source.currency !== destination.currency ||
+      (input.transferAmount != null && toFiniteNumber(input.transferAmount) !== toFiniteNumber(input.amount)))) {
+    throw new ApiError(400, "El pago debe salir de una cuenta que use la misma moneda que la tarjeta.");
+  }
+  if (destination && source.currency !== destination.currency && input.transferAmount == null) {
+    throw new ApiError(400, "Ingresá explícitamente el importe en la moneda de destino.");
+  }
+  return { destination };
+}
+
 async function assertTransactionReferencesBelongToHousehold(
   householdId: string,
   input: CreateTransactionInput | UpdateTransactionInput,
+  db: Prisma.TransactionClient = prisma,
 ) {
   const [account, transferAccount, category, goal, debt, investmentTransaction] =
     await Promise.all([
       input.accountId
-        ? prisma.account.findFirst({
+        ? db.account.findFirst({
             where: { id: input.accountId, householdId, deletedAt: null },
             select: { id: true },
           })
         : null,
       input.transferAccountId
-        ? prisma.account.findFirst({
+        ? db.account.findFirst({
             where: { id: input.transferAccountId, householdId, deletedAt: null },
             select: { id: true },
           })
         : null,
       input.categoryId
-        ? prisma.category.findFirst({
+        ? db.category.findFirst({
             where: { id: input.categoryId, householdId, deletedAt: null },
             select: { id: true },
           })
         : null,
       input.goalId
-        ? prisma.goal.findFirst({
+        ? db.goal.findFirst({
             where: { id: input.goalId, householdId, deletedAt: null },
             select: { id: true },
           })
         : null,
       input.debtId
-        ? prisma.debt.findFirst({
+        ? db.debt.findFirst({
             where: { id: input.debtId, householdId, deletedAt: null },
             select: { id: true },
           })
         : null,
       input.investmentTransactionId
-        ? prisma.investmentTransaction.findFirst({
+        ? db.investmentTransaction.findFirst({
             where: {
               id: input.investmentTransactionId,
               householdId,
@@ -908,17 +1024,14 @@ async function removeSharedTransactionForTransaction(
 
 async function applyCardStatementPaymentFromTransfer(
   tx: Prisma.TransactionClient,
-  input: { ccAccountId: string; householdId: string; amount: number; now: Date },
+  input: { ccAccountId: string; householdId: string; sourceAccountId: string; transactionId: string;
+    currency: CurrencyCode; amount: number; now: Date },
 ) {
-  const ccAccount = await tx.account.findFirst({
-    where: { id: input.ccAccountId, type: AccountType.CREDIT_CARD, deletedAt: null },
-    select: { id: true },
-  });
-  if (!ccAccount) return;
-
   const statement = await tx.cardStatement.findFirst({
     where: {
       householdId: input.householdId,
+      currency: input.currency,
+      pendingAmount: { gt: 0 },
       creditCard: { accountId: input.ccAccountId, deletedAt: null },
       status: {
         in: [
@@ -930,14 +1043,15 @@ async function applyCardStatementPaymentFromTransfer(
       deletedAt: null,
     },
     orderBy: [{ dueDate: "asc" }, { cycleEndDate: "asc" }],
-    select: { id: true, pendingAmount: true, paidAmount: true, status: true, dueDate: true },
+    select: { id: true, creditCardId: true, pendingAmount: true, paidAmount: true, status: true, dueDate: true, updatedAt: true },
   });
   if (!statement) return;
 
   const pendingAmount = toFiniteNumber(statement.pendingAmount);
   const paidAmount = toFiniteNumber(statement.paidAmount);
-  const newPaidAmount = paidAmount + input.amount;
-  const newPendingAmount = Math.max(pendingAmount - input.amount, 0);
+  const appliedAmount = Math.min(pendingAmount, input.amount);
+  const newPaidAmount = paidAmount + appliedAmount;
+  const newPendingAmount = pendingAmount - appliedAmount;
 
   let newStatus: CardStatementStatus = statement.status;
   if (newPendingAmount <= 0) {
@@ -949,7 +1063,15 @@ async function applyCardStatementPaymentFromTransfer(
   }
 
   await tx.cardStatement.update({
-    where: { id: statement.id },
+    where: { id: statement.id, pendingAmount: statement.pendingAmount, updatedAt: statement.updatedAt },
     data: { paidAmount: newPaidAmount, pendingAmount: newPendingAmount, status: newStatus },
+  });
+  await tx.cardPayment.create({
+    data: {
+      householdId: input.householdId, creditCardId: statement.creditCardId, statementId: statement.id,
+      sourceAccountId: input.sourceAccountId, transactionId: input.transactionId,
+      currency: input.currency, amount: appliedAmount, paidAt: input.now,
+      kind: newPendingAmount === 0 ? "FULL" : "PARTIAL",
+    },
   });
 }

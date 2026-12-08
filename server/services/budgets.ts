@@ -10,10 +10,8 @@ import type {
 } from "../schemas/budgets";
 import { assertHouseholdAccess } from "./households";
 
-const activeTransactionWhere = {
-  deletedAt: null,
-  status: { not: TransactionStatus.CANCELED },
-} satisfies Prisma.TransactionWhereInput;
+import { monthlyRecurringAmount } from "@/lib/finance/recurring";
+import { confirmedTransactionWhere, getConsumptionAmount } from "./consumption";
 
 const SUGGESTION_HISTORY_MONTHS = 3;
 const MAX_SUGGESTIONS = 8;
@@ -117,7 +115,7 @@ export async function listBudgets(userProfileId: string, input: BudgetPeriodInpu
   ]);
 
   return budgets.map((budget) => {
-    const spentAmount = spendingByCategory.get(budget.categoryId) ?? 0;
+    const spentAmount = spendingByCategory.get(`${budget.currency}:${budget.categoryId}`) ?? 0;
     const plannedAmount = toFiniteNumber(budget.plannedAmount);
     const remainingReserved = computeBudgetReservation({ plannedAmount, spentAmount });
     const usagePercent = plannedAmount > 0 ? (spentAmount / plannedAmount) * 100 : 0;
@@ -299,7 +297,7 @@ export function buildBudgetSuggestionsFromActivity({
     if (expense.currency !== primaryCurrency) return totals;
     totals.set(
       expense.categoryId,
-      (totals.get(expense.categoryId) ?? 0) + monthlyRecurringAmount(expense),
+      (totals.get(expense.categoryId) ?? 0) + monthlyRecurringAmount(toFiniteNumber(expense.amount), expense.frequency),
     );
     return totals;
   }, new Map<string, number>());
@@ -506,7 +504,7 @@ async function getRealSpendingByCategory(householdId: string, year: number, mont
     where: {
       householdId,
       type: TransactionType.EXPENSE,
-      ...activeTransactionWhere,
+      ...confirmedTransactionWhere,
       categoryId: {
         not: null,
       },
@@ -517,7 +515,10 @@ async function getRealSpendingByCategory(householdId: string, year: number, mont
     },
     select: {
       categoryId: true,
+      currency: true,
       amount: true,
+      isHouseholdPayment: true,
+      userShareAmount: true,
     },
   });
 
@@ -526,10 +527,8 @@ async function getRealSpendingByCategory(householdId: string, year: number, mont
       return totals;
     }
 
-    totals.set(
-      transaction.categoryId,
-      (totals.get(transaction.categoryId) ?? 0) + toFiniteNumber(transaction.amount),
-    );
+    const key = `${transaction.currency}:${transaction.categoryId}`;
+    totals.set(key, (totals.get(key) ?? 0) + getConsumptionAmount(transaction));
 
     return totals;
   }, new Map<string, number>());
@@ -701,27 +700,6 @@ function isActiveExpenseCategoryTransaction(transaction: SuggestionTransaction) 
     !category.deletedAt &&
     !category.isArchived
   );
-}
-
-function monthlyRecurringAmount(expense: {
-  amount: Prisma.Decimal | number;
-  frequency: "WEEKLY" | "BIWEEKLY" | "MONTHLY" | "QUARTERLY" | "YEARLY";
-}) {
-  const amount = toFiniteNumber(expense.amount);
-
-  switch (expense.frequency) {
-    case "WEEKLY":
-      return amount * 4.33;
-    case "BIWEEKLY":
-      return amount * 2.17;
-    case "QUARTERLY":
-      return amount / 3;
-    case "YEARLY":
-      return amount / 12;
-    case "MONTHLY":
-    default:
-      return amount;
-  }
 }
 
 function roundBudgetAmount(value: number) {

@@ -136,16 +136,9 @@ export async function archiveAccount(
 ) {
   await assertAccountAccess(userProfileId, accountId, householdId);
 
-  const transactionCount = await prisma.transaction.count({
-    where: {
-      OR: [{ accountId }, { transferAccountId: accountId }],
-      deletedAt: null,
-    },
-  });
-
   const account = await prisma.account.update({
     where: { id: accountId },
-    data: transactionCount === 0 ? { deletedAt: new Date() } : { isArchived: true },
+    data: { isArchived: true },
   });
 
   return serializeAccount(account);

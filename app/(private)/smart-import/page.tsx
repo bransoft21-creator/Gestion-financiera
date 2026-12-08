@@ -22,7 +22,7 @@ export default async function SmartImportPage() {
               La IA todavía no está habilitada.
             </h2>
             <p className="mt-4 text-sm leading-6 text-muted-foreground">
-              Contactate con el administrador para activar Smart Import.
+              Podés cargar tus gastos manualmente desde Movimientos.
             </p>
           </div>
         </div>

@@ -46,6 +46,8 @@ export type DashboardSummary = {
     };
     income: number;
     expenses: number;
+    cashOutflows: number;
+    cardPayments: number;
     balance: number;
     estimatedSavings: number;
     totalBudgeted: number;

@@ -25,7 +25,6 @@ import {
 } from "@/components/ui-v2/premium-card";
 import {
   AppFormPanel,
-  MobileCreateFab,
   appFormActionsClass,
   appFormContentClass,
   appFormHeaderClass,
@@ -262,7 +261,7 @@ export function AccountsClient({ householdId, defaultCurrency = "ARS" }: Account
               <Plus className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold leading-tight text-foreground">{editingAccountId ? "Editar lugar" : "Nuevo lugar"}</h2>
+              <h2 className="text-base font-semibold leading-tight text-foreground">{editingAccountId ? "Editar cuenta" : "Nueva cuenta"}</h2>
               <p className="mt-1 text-sm leading-5 text-muted-foreground">
                 {editingAccountId ? "Modificá los datos de la cuenta." : "Agregá una cuenta bancaria, efectivo o tarjeta."}
               </p>
@@ -349,7 +348,7 @@ export function AccountsClient({ householdId, defaultCurrency = "ARS" }: Account
             <div className={appFormActionsClass()}>
               <ActionButton className="w-full" disabled={isSaving}>
                 {isSaving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
-                {editingAccountId ? "Guardar cambios" : "Crear lugar"}
+                {editingAccountId ? "Guardar cambios" : "Crear cuenta"}
               </ActionButton>
               {editingAccountId ? (
                 <ActionButton
@@ -414,10 +413,10 @@ export function AccountsClient({ householdId, defaultCurrency = "ARS" }: Account
           <PremiumCardHeader>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <PremiumCardTitle>Lugares activos</PremiumCardTitle>
-                <PremiumCardDescription>{activeAccounts.length} cuentas donde vive tu dinero</PremiumCardDescription>
+                <PremiumCardTitle>Cuentas activas</PremiumCardTitle>
+                <PremiumCardDescription>{activeAccounts.length} {activeAccounts.length === 1 ? "cuenta" : "cuentas"}</PremiumCardDescription>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <ActionButton
                   type="button"
                   variant="glass"
@@ -429,11 +428,10 @@ export function AccountsClient({ householdId, defaultCurrency = "ARS" }: Account
                 <ActionButton
                   type="button"
                   size="sm"
-                  className="hidden xl:inline-flex"
                   onClick={() => { resetForm(); setIsFormOpen(true); }}
                 >
                   <Plus className="h-4 w-4" aria-hidden="true" />
-                  Nueva
+                  Nueva cuenta
                 </ActionButton>
               </div>
             </div>
@@ -471,10 +469,11 @@ export function AccountsClient({ householdId, defaultCurrency = "ARS" }: Account
               </div>
             )}
 
-            {showArchived && archivedAccounts.length > 0 && (
+            {showArchived && (
               <div className="mt-6">
                 <p className="mb-3 text-sm font-medium text-muted-foreground">Archivadas</p>
-                <div className="grid gap-3 opacity-60">
+                <div className="grid gap-3">
+                  {archivedAccounts.length === 0 && <p className="text-sm text-muted-foreground">No hay cuentas archivadas.</p>}
                   {archivedAccounts.map((account) => (
                     <AccountRow
                       key={account.id}
@@ -490,7 +489,6 @@ export function AccountsClient({ householdId, defaultCurrency = "ARS" }: Account
         </PremiumCard>
       </div>
 
-      <MobileCreateFab label="Nueva cuenta" onClick={() => { resetForm(); setIsFormOpen(true); }} />
     </div>
   );
 }
@@ -549,9 +547,9 @@ function AccountRow({
             <Pencil className="h-4 w-4" aria-hidden="true" />
             Editar
           </ActionButton>
-          <ActionButton type="button" variant="quiet" size="sm" onClick={onArchive}>
+          <ActionButton type="button" variant="quiet" size={account.isArchived ? "sm" : "icon"} title={account.isArchived ? "Restaurar cuenta" : "Archivar cuenta"} aria-label={account.isArchived ? `Restaurar ${account.name}` : `Archivar ${account.name}`} onClick={onArchive}>
             {account.isArchived ? (
-              <ArchiveRestore className="h-4 w-4" aria-hidden="true" />
+              <><ArchiveRestore className="h-4 w-4" aria-hidden="true" /> Restaurar</>
             ) : (
               <Archive className="h-4 w-4" aria-hidden="true" />
             )}

@@ -1,9 +1,9 @@
-import { AccountType, AgreementDirection, AgreementStatus, CardStatementStatus, DebtStatus, DebtType, GoalStatus, HouseholdKind, HouseholdMemberStatus, Prisma, TransactionOrigin, TransactionStatus, TransactionType } from "@prisma/client";
+import { AccountType, AgreementDirection, AgreementStatus, CardStatementStatus, DebtStatus, DebtType, GoalStatus, HouseholdKind, HouseholdMemberStatus, Prisma, TransactionStatus, TransactionType } from "@prisma/client";
 import { argentinaMonthRangeUtc, formatArgentinaDateInput } from "@/lib/dates";
 import { getExpenseCategoryScopes } from "@/lib/expense-scope";
 import { isSmartImportEnabled } from "@/lib/feature-flags";
 import { prisma } from "../../lib/prisma";
-import { computeFinancialHealth, computeRealLiabilitySummary, toFiniteNumber } from "./financial-ledger";
+import { computeFinancialHealth, computeMonthlyDebtPayment, computeRealLiabilitySummary, toFiniteNumber } from "./financial-ledger";
 import { traceFinancialSource } from "./financial-debug";
 import { assertHouseholdAccess } from "./households";
 import { normalizeOnboardingGoals } from "../schemas/onboarding";
@@ -13,6 +13,7 @@ import { getNavigationAwareness } from "./navigation-awareness";
 import { filterCurrency, sumByCurrency } from "@/lib/finance/currency-safe";
 import { syncLegacyCreditCards } from "./credit-cards";
 import { buildPeriodContext } from "@/lib/period-status";
+import { confirmedTransactionWhere, getConsumptionAmount, isConsumption } from "./consumption";
 
 const chartColors = ["#f97316", "#ef4444", "#06b6d4", "#eab308", "#8b5cf6", "#14b8a6"];
 const activeTransactionWhere = {
@@ -25,6 +26,7 @@ const dashboardTransactionInclude = {
     select: {
       id: true,
       name: true,
+      type: true,
     },
   },
   category: {
@@ -80,19 +82,12 @@ export async function getDashboardSummary(
     prisma.transaction.findMany({
       where: {
         householdId,
-        ...activeTransactionWhere,
+        ...confirmedTransactionWhere,
         occurredAt: { gte: monthStart, lt: nextMonthStart },
-        // CARD_PAYMENT = actual cash out when paying the CC bill. Must be included so
-        // the cash outflow registers in P&L even though the purchase (CARD_SUMMARY) is excluded.
-        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.CARD_PAYMENT] },
-        // Exclude CC purchase imports from P&L. Two discriminators cover all cases:
-        // 1. origin=CARD_SUMMARY: imports done before StatementTransaction links existed.
-        // 2. hasStatementTransaction: current imports linked to a statement.
-        // Manually-entered CC expenses (origin≠CARD_SUMMARY, no link) stay in P&L.
-        NOT: [
-          { origin: TransactionOrigin.CARD_SUMMARY },
-          { type: TransactionType.EXPENSE, statementTransactions: { some: { deletedAt: null } } },
-        ],
+        type: { in: [
+          TransactionType.INCOME, TransactionType.EXPENSE,
+          TransactionType.CARD_PAYMENT, TransactionType.DEBT_PAYMENT,
+        ] },
       },
       include: dashboardTransactionInclude,
       orderBy: { occurredAt: "desc" },
@@ -103,10 +98,6 @@ export async function getDashboardSummary(
         ...activeTransactionWhere,
         occurredAt: { gte: monthStart, lt: nextMonthStart },
         type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.CARD_PAYMENT] },
-        NOT: [
-          { origin: TransactionOrigin.CARD_SUMMARY },
-          { type: TransactionType.EXPENSE, statementTransactions: { some: { deletedAt: null } } },
-        ],
       },
       include: dashboardTransactionInclude,
       orderBy: { occurredAt: "desc" },
@@ -236,6 +227,7 @@ export async function getDashboardSummary(
             currency: true,
             pendingAmount: true,
             minimumPayment: true,
+            creditCard: { select: { accountId: true } },
           },
         })
       : Promise.resolve([]),
@@ -252,7 +244,7 @@ export async function getDashboardSummary(
               status: CardStatementStatus.OPEN,
             },
           },
-          select: { currency: true, amount: true },
+          select: { currency: true, amount: true, creditCard: { select: { accountId: true } } },
         })
       : Promise.resolve([]),
     prisma.category.findMany({
@@ -285,7 +277,6 @@ export async function getDashboardSummary(
   const primaryUpcomingNonCardDebts = primaryUpcomingDebts.filter((debt) => debt.type !== DebtType.CREDIT_CARD);
   const primaryCardStatementsDue = filterCurrency(cardStatementsDue, primaryCurrency, (statement) => statement.currency);
   const primaryOpenCardMovements = filterCurrency(openCardMovements, primaryCurrency, (m) => m.currency);
-  const openStatementTotal = primaryOpenCardMovements.reduce((sum, m) => sum + toFiniteNumber(m.amount), 0);
   const primaryCurrentDebts = filterCurrency(currentDebts, primaryCurrency, (debt) => debt.currency);
   const primaryAccounts = filterCurrency(accounts, primaryCurrency, (account) => account.currency);
   const primaryUnpaidHouseholdRecurring = filterCurrency(
@@ -301,6 +292,16 @@ export async function getDashboardSummary(
 
   const income = sumTransactionsByType(primaryMonthTransactions, TransactionType.INCOME);
   const expenses = sumTransactionsByType(primaryMonthTransactions, TransactionType.EXPENSE);
+  const cardPayments = sumTransactionsByType(primaryMonthTransactions, TransactionType.CARD_PAYMENT);
+  const cashOutflows = primaryMonthTransactions.reduce((total, transaction) => {
+    if (transaction.account.type === AccountType.CREDIT_CARD) return total;
+    if (transaction.type === TransactionType.EXPENSE ||
+        transaction.type === TransactionType.CARD_PAYMENT ||
+        transaction.type === TransactionType.DEBT_PAYMENT) {
+      return total + toFiniteNumber(transaction.amount);
+    }
+    return total;
+  }, 0);
   const expensesByCategory = getExpensesByCategory(primaryMonthTransactions);
   const expenseCategoryDetails = getExpenseCategoryDetails(primaryMonthTransactions);
   const expensesByType = getExpensesByType(primaryMonthTransactions);
@@ -321,6 +322,29 @@ export async function getDashboardSummary(
     accounts: primaryAccounts.filter((account) => toFiniteNumber(account.currentBalance) < 0),
     debts: primaryCurrentDebts,
   });
+  const cardObligations = [
+    ...primaryCardStatementsDue.map((statement) => ({
+      accountId: statement.creditCard.accountId,
+      minimumPayment: statement.minimumPayment,
+      outstandingAmount: statement.pendingAmount,
+    })),
+    ...primaryOpenCardMovements.map((movement) => ({
+      accountId: movement.creditCard.accountId,
+      minimumPayment: null,
+      outstandingAmount: movement.amount,
+    })),
+  ];
+  const cardPaymentByAccount = new Map<string, number>();
+  for (const obligation of cardObligations) {
+    if (obligation.accountId) {
+      cardPaymentByAccount.set(obligation.accountId,
+        (cardPaymentByAccount.get(obligation.accountId) ?? 0) + computeMonthlyDebtPayment(obligation));
+    }
+  }
+  const alreadyInBalance = primaryAccounts.reduce((sum, account) => {
+    if (account.type !== AccountType.CREDIT_CARD) return sum;
+    return sum + Math.min(Math.max(0, -toFiniteNumber(account.currentBalance)), cardPaymentByAccount.get(account.id) ?? 0);
+  }, 0);
   const health = computeFinancialHealth({
     income,
     expenses,
@@ -333,16 +357,7 @@ export async function getDashboardSummary(
       ...primaryUnpaidHouseholdRecurring.map((p) => ({ amount: p.estimatedAmount })),
     ],
     goals: primaryActiveGoals,
-    debts: [
-      ...primaryUpcomingNonCardDebts,
-      ...primaryCardStatementsDue.map((statement) => ({
-        minimumPayment: statement.minimumPayment,
-        outstandingAmount: statement.pendingAmount,
-      })),
-      // OPEN statement purchases: pendingAmount is always 0 on OPEN statements, so we use the
-      // movement total (sum of linked StatementTransactions) as the upcoming obligation.
-      ...(openStatementTotal > 0 ? [{ minimumPayment: null, outstandingAmount: openStatementTotal }] : []),
-    ],
+    debts: [...primaryUpcomingNonCardDebts, ...cardObligations],
     totalOutstandingDebt: liabilitySummary.liabilities,
     interpersonalToPay: interpersonalPosition.toPay,
   });
@@ -358,7 +373,7 @@ export async function getDashboardSummary(
     0,
   );
   const realAvailable = isCurrentOrFutureMonth
-    ? totalPrimaryBalance - health.remainingReservedBudget - health.upcomingObligations
+    ? totalPrimaryBalance - health.remainingReservedBudget - health.upcomingObligations + alreadyInBalance
     : health.realAvailable;
 
   const [, , argDay] = argDateStr.split("-").map(Number);
@@ -423,6 +438,8 @@ export async function getDashboardSummary(
       ...health,
       realAvailable,
       currency: primaryCurrency,
+      cashOutflows,
+      cardPayments,
       currencyScope: {
         primaryCurrency,
         totalsByCurrency: transactionTotalsByCurrency,
@@ -442,7 +459,7 @@ export async function getDashboardSummary(
         projectedExpenses,
         projectedBalance,
         projectedRealAvailable: isCurrentOrFutureMonth
-          ? Math.round(totalPrimaryBalance - dailyEstimated - health.upcomingObligations)
+          ? Math.round(totalPrimaryBalance - dailyEstimated - health.upcomingObligations + alreadyInBalance)
           : Math.round(projectedBalance - health.upcomingObligations),
         confidence: projectionConfidence,
         confidenceNote: projectionNote,
@@ -507,7 +524,7 @@ function serializeRecentTransaction(transaction: DashboardTransaction) {
     amount: toFiniteNumber(transaction.amount),
     description: transaction.description,
     occurredAt: transaction.occurredAt.toISOString(),
-    account: transaction.account,
+    account: { id: transaction.account.id, name: transaction.account.name },
     category: transaction.category,
   };
 }
@@ -515,14 +532,8 @@ function serializeRecentTransaction(transaction: DashboardTransaction) {
 function getExpensesByType(transactions: DashboardTransaction[]) {
   return transactions.reduce(
     (acc, tx) => {
-      if (tx.type !== TransactionType.EXPENSE && tx.type !== TransactionType.CARD_PAYMENT) return acc;
-      const amount = tx.isHouseholdPayment && tx.userShareAmount !== null
-        ? toFiniteNumber(tx.userShareAmount)
-        : toFiniteNumber(tx.amount);
-      if (tx.type === TransactionType.CARD_PAYMENT) {
-        acc.fixed += amount; // CC bill payments are fixed obligations
-        return acc;
-      }
+      if (!isConsumption(tx)) return acc;
+      const amount = getConsumptionAmount(tx);
       switch (tx.expenseType) {
         case "FIXED": acc.fixed += amount; break;
         case "VARIABLE": acc.variable += amount; break;
@@ -551,14 +562,8 @@ function getAccountBalancesByCurrency(
 
 function getExpenseTotalsByCategoryId(transactions: DashboardTransaction[]) {
   return transactions.reduce((totals, transaction) => {
-    // CARD_PAYMENT has no categoryId — doesn't affect budget reservations
-    if (transaction.type !== TransactionType.EXPENSE || !transaction.category?.id) {
-      return totals;
-    }
-
-    const amount = transaction.isHouseholdPayment && transaction.userShareAmount !== null
-      ? toFiniteNumber(transaction.userShareAmount)
-      : toFiniteNumber(transaction.amount);
+    if (!isConsumption(transaction) || !transaction.category?.id) return totals;
+    const amount = getConsumptionAmount(transaction);
 
     totals.set(
       transaction.category.id,
@@ -571,45 +576,24 @@ function getExpenseTotalsByCategoryId(transactions: DashboardTransaction[]) {
 
 function sumTransactionsByType(transactions: DashboardTransaction[], type: TransactionType) {
   return transactions.reduce((total, transaction) => {
-    const matches =
-      transaction.type === type ||
-      // CARD_PAYMENT counts as EXPENSE: it's the actual cash outflow when paying the CC bill
-      (type === TransactionType.EXPENSE && transaction.type === TransactionType.CARD_PAYMENT);
-    if (!matches) return total;
-    const amount = type === TransactionType.EXPENSE &&
-      transaction.isHouseholdPayment &&
-      transaction.userShareAmount !== null
-        ? toFiniteNumber(transaction.userShareAmount)
-        : toFiniteNumber(transaction.amount);
-    return total + amount;
+    if (transaction.type !== type) return total;
+    return total + (isConsumption(transaction) ? getConsumptionAmount(transaction) : toFiniteNumber(transaction.amount));
   }, 0);
 }
-
-const CARD_PAYMENT_CATEGORY_KEY = "card-payment";
-const CARD_PAYMENT_CATEGORY_NAME = "Pago de tarjeta";
-const CARD_PAYMENT_CATEGORY_COLOR = "#64748b";
 
 function getExpensesByCategory(transactions: DashboardTransaction[]) {
   const totals = new Map<string, { id: string; name: string; value: number; color: string }>();
 
   transactions.forEach((transaction) => {
-    if (transaction.type !== TransactionType.EXPENSE && transaction.type !== TransactionType.CARD_PAYMENT) {
-      return;
-    }
-
-    const isCardPayment = transaction.type === TransactionType.CARD_PAYMENT;
-    const key = isCardPayment ? CARD_PAYMENT_CATEGORY_KEY : (transaction.category?.id ?? "uncategorized");
-    const existing = totals.get(key);
-    const txAmount = !isCardPayment && transaction.isHouseholdPayment && transaction.userShareAmount !== null
-      ? toFiniteNumber(transaction.userShareAmount)
-      : toFiniteNumber(transaction.amount);
-    const nextValue = (existing?.value ?? 0) + txAmount;
+    if (!isConsumption(transaction)) return;
+    const key = transaction.category?.id ?? "uncategorized";
+    const nextValue = (totals.get(key)?.value ?? 0) + getConsumptionAmount(transaction);
 
     totals.set(key, {
       id: key,
-      name: isCardPayment ? CARD_PAYMENT_CATEGORY_NAME : (transaction.category?.name ?? "Sin categoría"),
+      name: transaction.category?.name ?? "Sin categoría",
       value: nextValue,
-      color: isCardPayment ? CARD_PAYMENT_CATEGORY_COLOR : (transaction.category?.color ?? chartColors[totals.size % chartColors.length]),
+      color: transaction.category?.color ?? chartColors[totals.size % chartColors.length],
     });
   });
 
@@ -632,20 +616,14 @@ function getExpenseCategoryDetails(transactions: DashboardTransaction[]) {
   }>();
 
   transactions.forEach((transaction) => {
-    if (transaction.type !== TransactionType.EXPENSE && transaction.type !== TransactionType.CARD_PAYMENT) {
-      return;
-    }
-
-    const isCardPayment = transaction.type === TransactionType.CARD_PAYMENT;
-    const key = isCardPayment ? CARD_PAYMENT_CATEGORY_KEY : (transaction.category?.id ?? "uncategorized");
-    const amount = !isCardPayment && transaction.isHouseholdPayment && transaction.userShareAmount !== null
-      ? toFiniteNumber(transaction.userShareAmount)
-      : toFiniteNumber(transaction.amount);
+    if (!isConsumption(transaction)) return;
+    const key = transaction.category?.id ?? "uncategorized";
+    const amount = getConsumptionAmount(transaction);
     const existing = details.get(key);
 
     details.set(key, {
       id: key,
-      name: isCardPayment ? CARD_PAYMENT_CATEGORY_NAME : (transaction.category?.name ?? "Sin categoría"),
+      name: transaction.category?.name ?? "Sin categoría",
       total: (existing?.total ?? 0) + amount,
       items: [
         ...(existing?.items ?? []),

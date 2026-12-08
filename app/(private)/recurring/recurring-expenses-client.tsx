@@ -8,6 +8,7 @@ import {
   useToggleRecurring,
   useDeleteRecurring,
   usePayRecurring,
+  type RecurringItem,
 } from "@/hooks/use-recurring";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
@@ -24,6 +25,8 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { sumByCurrency } from "@/lib/finance/currency-safe";
+import { monthlyRecurringAmount } from "@/lib/finance/recurring";
 import { z } from "zod";
 import { ActionButton } from "@/components/ui-v2/action-button";
 import {
@@ -40,9 +43,9 @@ import {
   appFormContentClass,
   appFormHeaderClass,
 } from "@/components/app/mobile-form";
-import { formatArgentinaDateInput } from "@/lib/dates";
+import { formatArgentinaDateInput, transactionDateFromInput } from "@/lib/dates";
 import { onMoneyKeyDown } from "@/lib/input-utils";
-import { moneySchema } from "@/lib/money";
+import { moneySchema, parseMoneyInput } from "@/lib/money";
 import { SensitiveAmount } from "@/components/app/sensitive-amount";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -54,22 +57,6 @@ type CurrencyCode = "ARS" | "USD";
 
 type AccountOption = { id: string; name: string; type: string; currency: CurrencyCode };
 type CategoryOption = { id: string; name: string; type: string };
-
-type RecurringItem = {
-  id: string;
-  name: string;
-  currency: CurrencyCode;
-  amount: number;
-  frequency: Frequency;
-  nextDueDate: string;
-  endDate: string | null;
-  isActive: boolean;
-  notes: string | null;
-  daysUntilDue: number;
-  isDueSoon: boolean;
-  account: { id: string; name: string } | null;
-  category: { id: string; name: string } | null;
-};
 
 type RecurringClientProps = {
   householdId: string;
@@ -93,7 +80,7 @@ type FormState = {
 type FormErrors = Partial<Record<keyof FormState, string>>;
 
 type RecurringSummary = {
-  activeMonthly: number;
+  activeMonthly: ReturnType<typeof sumByCurrency>;
   activeCount: number;
   inactiveCount: number;
   dueSoonCount: number;
@@ -180,6 +167,8 @@ export function RecurringExpensesClient({ householdId, accounts, categories, def
   const [message, setMessage] = useState<string | null>(null);
   const [pendingDeleteItem, setPendingDeleteItem] = useState<RecurringItem | null>(null);
 
+  const [payment, setPayment] = useState<{ item: RecurringItem; amount: string; date: string; period: string } | null>(null);
+  const [paymentError, setPaymentError] = useState("");
   const summary = buildRecurringSummary(items, upcomingCount);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -254,16 +243,30 @@ export function RecurringExpensesClient({ householdId, accounts, categories, def
     }
   }
 
-  async function handlePay(item: RecurringItem) {
-    if (!item.account) {
-      toast.error("Asigná una cuenta al recurrente antes de registrar el pago.");
+  function openPayment(item: RecurringItem) {
+    setPaymentError("");
+    setPayment({ item, amount: String(item.amount), date: formatArgentinaDateInput(), period: "" });
+  }
+
+  async function handlePay(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!payment) return;
+    const amount = parseMoneyInput(payment.amount);
+    const date = transactionDateFromInput(payment.date);
+    if (!amount.success || !amount.data || !date) {
+      setPaymentError("Ingresá un importe positivo y la fecha de pago.");
       return;
     }
-    await payRecurring.mutateAsync({
-      householdId,
-      item,
-      occurredAt: new Date().toISOString(),
-    });
+    setPaymentError("");
+    try {
+      await payRecurring.mutateAsync({
+        householdId, item: payment.item, occurredAt: date.toISOString(),
+        finalAmount: amount.data, billedPeriod: payment.period || undefined,
+      });
+      setPayment(null);
+    } catch (error) {
+      setPaymentError(error instanceof Error ? error.message : "No se pudo guardar el pago.");
+    }
   }
 
   function startEditing(item: RecurringItem) {
@@ -458,7 +461,7 @@ export function RecurringExpensesClient({ householdId, accounts, categories, def
                       onEdit={() => startEditing(item)}
                       onToggle={() => handleToggle(item)}
                       onDelete={() => requestDelete(item)}
-                      onPay={() => handlePay(item)}
+                      onPay={() => openPayment(item)}
                     />
                   ))}
                 </AnimatePresence>
@@ -470,6 +473,29 @@ export function RecurringExpensesClient({ householdId, accounts, categories, def
 
       <MobileCreateFab label="Nuevo recurrente" onClick={openNewItem} />
     </div>
+    {payment && (
+      <AppFormPanel isOpen onClose={() => setPayment(null)} desktopAlwaysOpen={false} className="xl:!fixed xl:bottom-6 xl:right-6 xl:z-50 xl:w-96">
+        <form className="space-y-4 overflow-auto p-5" onSubmit={handlePay}>
+          <h2 className="font-semibold">Registrar pago de {payment.item.name}</h2>
+          <Field label={`Importe pagado (${payment.item.currency})`}>
+            <Input value={payment.amount} inputMode="decimal" onChange={(event) => setPayment({ ...payment, amount: event.target.value })} />
+          </Field>
+          {recurringData?.billingPeriodsAvailable && (
+            <Field label="Período de la factura (opcional)">
+              <Input type="month" value={payment.period} onChange={(event) => setPayment({ ...payment, period: event.target.value })} />
+            </Field>
+          )}
+          <Field label="Fecha de pago">
+            <Input type="date" required value={payment.date} onChange={(event) => setPayment({ ...payment, date: event.target.value })} />
+          </Field>
+          {paymentError && <p role="alert" className="text-sm text-destructive">{paymentError}</p>}
+          <div className="flex gap-2">
+            <ActionButton type="submit" disabled={payRecurring.isPending}>Confirmar pago</ActionButton>
+            <ActionButton type="button" variant="glass" onClick={() => setPayment(null)}>Cancelar</ActionButton>
+          </div>
+        </form>
+      </AppFormPanel>
+    )}
     <DeleteRecurringDialog
       item={pendingDeleteItem}
       isDeleting={deletingId === pendingDeleteItem?.id}
@@ -514,9 +540,13 @@ function RecurringBriefing({ summary, isLoading, onCreate }: { summary: Recurrin
               </div>
               <div className="rounded-[2rem] border border-border bg-muted/40 p-4 text-right">
                 <p className="text-[11px] font-semibold uppercase text-muted-foreground">Activo mensual</p>
-                <p className="mt-2 text-2xl font-semibold tabular-nums text-foreground">
-                  <SensitiveAmount value={formatMoney(summary.activeMonthly, "ARS")} />
-                </p>
+                {summary.activeMonthly.length === 0 && <p className="mt-2 text-sm text-muted-foreground">Sin gastos activos</p>}
+                {summary.activeMonthly.map(({ currency, amount }) => (currency === "ARS" || currency === "USD") && (
+                  <p key={currency} className="mt-2 text-2xl font-semibold tabular-nums text-foreground">
+                    <span className="mr-2 text-sm">{currency}</span>
+                    <SensitiveAmount value={formatMoney(amount, currency)} />
+                  </p>
+                ))}
                 <ActionButton type="button" variant="glass" size="sm" className="mt-3" onClick={onCreate}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
                   Nuevo
@@ -685,6 +715,7 @@ function RecurringRow({
           type="button"
           variant="glass"
           size="sm"
+          aria-label={`Registrar pago de ${item.name}`}
           disabled={isPaying || !item.isActive || !item.account}
           title={!item.account ? "Asigná una cuenta para registrar el pago" : "Registrar pago y avanzar vencimiento"}
           onClick={onPay}
@@ -712,6 +743,20 @@ function RecurringRow({
         </ActionButton>
         </div>
       </div>
+      {item.payments.length > 0 && (
+        <details className="mt-3 text-sm text-muted-foreground">
+          <summary className="cursor-pointer">Últimos pagos</summary>
+          <ul className="mt-2 space-y-1">
+            {item.payments.map((payment) => (
+              <li key={payment.id}>
+                {payment.billedPeriod ? `Factura ${payment.billedPeriod} · ` : ""}
+                {payment.paidAt ? `Pagado ${formatDate(payment.paidAt)}` : "Pago registrado"}
+                {payment.amount !== null && <> · <SensitiveAmount value={formatMoney(payment.amount, item.currency)} /></>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </motion.article>
   );
 }
@@ -720,7 +765,7 @@ function buildRecurringSummary(items: RecurringItem[], upcomingCount: number): R
   const activeItems = items.filter((item) => item.isActive);
 
   return {
-    activeMonthly: activeItems.reduce((sum, item) => sum + item.amount, 0),
+    activeMonthly: sumByCurrency(activeItems, (item) => item.currency, (item) => monthlyRecurringAmount(item.amount, item.frequency)),
     activeCount: activeItems.length,
     inactiveCount: items.length - activeItems.length,
     dueSoonCount: upcomingCount,

@@ -538,7 +538,7 @@ function CategoryCard({
             </div>
             <div className="mt-1 flex min-w-0 items-center gap-1.5 overflow-hidden">
               <Badge className="h-5 shrink-0 border-border bg-muted/50 px-1.5 py-0 text-[10px] text-muted-foreground">{categoryTypeLabels[category.type]}</Badge>
-              <Badge className="h-5 shrink-0 border-border bg-muted/50 px-1.5 py-0 text-[10px] text-muted-foreground">{category.isSystem ? "Base" : "Personal"}</Badge>
+              <Badge className="h-5 shrink-0 border-border bg-muted/50 px-1.5 py-0 text-[10px] text-muted-foreground">{category.isSystem ? "Base" : "Propia"}</Badge>
               {category.icon ? <Badge className="h-5 shrink-0 border-border bg-muted/50 px-1.5 py-0 text-[10px] text-muted-foreground">{category.icon}</Badge> : null}
             </div>
           </div>

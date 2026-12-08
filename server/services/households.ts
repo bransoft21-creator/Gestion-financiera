@@ -5,14 +5,15 @@ import {
   HouseholdKind,
   HouseholdMemberStatus,
   HouseholdRole,
+  type Prisma,
   SharedParticipantStatus,
 } from "@prisma/client";
 import { argentinaMonthRangeUtc, argentinaMonthParts } from "@/lib/dates";
 import { prisma } from "../../lib/prisma";
 import { ApiError, ForbiddenError, NotFoundError } from "../api/errors";
 
-export async function assertHouseholdAccess(userProfileId: string, householdId: string) {
-  const membership = await prisma.householdMember.findFirst({
+export async function assertHouseholdAccess(userProfileId: string, householdId: string, db: Prisma.TransactionClient = prisma) {
+  const membership = await db.householdMember.findFirst({
     where: {
       householdId,
       userProfileId,

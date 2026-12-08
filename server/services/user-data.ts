@@ -6,6 +6,13 @@ export async function deleteHouseholdFinancialData(
 ) {
   await prisma.$transaction(async (tx) => {
     // User-scoped data (no householdId FK)
+    await tx.$queryRaw`SELECT "id" FROM "UserProfile" WHERE "id" = ${userProfileId} FOR UPDATE`;
+    const [integration] = await tx.$queryRaw<{ grants: boolean; operations: boolean }[]>`
+      SELECT to_regclass('"IntegrationGrant"') IS NOT NULL AS grants,
+        to_regclass('"IntegrationOperation"') IS NOT NULL AS operations
+    `;
+    if (integration?.grants) await tx.integrationGrant.deleteMany({ where: { userProfileId, householdId } });
+    if (integration?.operations) await tx.integrationOperation.deleteMany({ where: { userProfileId, householdId } });
     await tx.aiCopilotMessage.deleteMany({ where: { householdId } });
     await tx.aiUsage.deleteMany({ where: { userId: userProfileId } });
     await tx.aiFinancialAnalysis.deleteMany({ where: { userId: userProfileId } });
