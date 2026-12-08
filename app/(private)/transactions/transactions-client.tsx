@@ -632,6 +632,11 @@ export function TransactionsClient({
   }
 
   function startEditing(transaction: TransactionItem) {
+    const receipt = transaction.householdContributions?.[0];
+    if (receipt) {
+      router.push(`/home-costs?month=${receipt.monthKey}`);
+      return;
+    }
     setEditingTransactionId(transaction.id);
     setCardPaymentMode(null);
     setIsFormOpen(true);
@@ -1298,6 +1303,11 @@ export function TransactionsClient({
           onPayCreditCard={creditCardAccounts.length > 0 ? openCreditCardPaymentForm : undefined}
         />
 
+        {filters.scope === "hogar" && (
+          <Link href={`/home-costs?month=${year}-${String(month).padStart(2, "0")}`} className="block text-sm font-medium text-primary">
+            Ver el costo neto de Hogar
+          </Link>
+        )}
         <TransactionList
           transactions={transactions}
           isLoading={isLoading}

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -37,6 +38,9 @@ import {
   PremiumCardTitle,
 } from "@/components/ui-v2/premium-card";
 
+import { HouseholdCostDetails, HouseholdCostSummary } from "@/components/household-contributions/household-costs";
+import type { HouseholdMonthTotals } from "@/server/services/household-allocation";
+
 type TrendPoint = {
   label: string;
   year: number;
@@ -63,6 +67,7 @@ type MonthlyReport = {
     ignoredCurrencies: string[];
     mixedCurrencies: boolean;
   };
+  householdCosts: { monthKey: string; totals: Omit<HouseholdMonthTotals, "items">[] }[];
   trend: TrendPoint[];
   topCategories: TopCategory[];
 };
@@ -183,6 +188,24 @@ export function ReportsClient({ householdId }: ReportsClientProps) {
 
   return (
     <div className="space-y-4 sm:space-y-6">
+      {report?.householdCosts?.some(({ totals }) => totals.length > 0) && (
+        <section className="space-y-4 rounded-2xl border border-border bg-card p-4 sm:p-6">
+          <h2 className="font-semibold">Costo de Hogar por mes</h2>
+          {[...report.householdCosts].reverse().flatMap(({ monthKey, totals }) => totals.map((total) => (
+            <div key={`${monthKey}-${total.currency}`} className="space-y-3 rounded-xl border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">{monthKey} · {total.currency}</h3>
+                <Link href={`/home-costs?month=${monthKey}`} className="text-sm font-medium text-primary">Ver gastos del mes</Link>
+              </div>
+              <HouseholdCostSummary totals={total} />
+              <details>
+                <summary className="cursor-pointer text-sm text-primary">Ver categorías</summary>
+                <div className="pt-3"><HouseholdCostDetails totals={total} /></div>
+              </details>
+            </div>
+          )))}
+        </section>
+      )}
       <PremiumCard variant="raised" className="relative overflow-hidden">
         <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-[radial-gradient(circle_at_18%_0%,rgba(96,165,250,0.16),transparent_36%),radial-gradient(circle_at_82%_0%,rgba(52,211,153,0.13),transparent_34%)]" />
         <PremiumCardContent className="relative p-5 sm:p-6">

@@ -256,6 +256,7 @@ model UserProfile {
   accounts             Account[]               @relation("AccountCreatedBy")
   categories           Category[]              @relation("CategoryCreatedBy")
   transactions         Transaction[]           @relation("TransactionCreatedBy")
+  householdContributions HouseholdContribution[]
   sharedTransactionsPaid SharedTransaction[]    @relation("SharedTransactionPaidBy")
   sharedTransactionParticipants SharedTransactionParticipant[]
   budgets              Budget[]                @relation("BudgetCreatedBy")
@@ -298,6 +299,7 @@ model Household {
   accounts               Account[]
   categories             Category[]
   transactions           Transaction[]
+  householdContributions HouseholdContribution[]
   creditCards            CreditCard[]
   cardStatements         CardStatement[]
   statementTransactions  StatementTransaction[]
@@ -428,6 +430,7 @@ model Category {
   budgets            Budget[]
   recurringExpenses  RecurringExpense[]
   householdRecurringPayments HouseholdRecurringPayment[]
+  householdDirectPayments HouseholdContribution[]
 
   @@unique([householdId, name, type])
   @@index([householdId])
@@ -475,6 +478,8 @@ model Transaction {
   goal                  Goal?                  @relation(fields: [goalId], references: [id])
   debt                  Debt?                  @relation(fields: [debtId], references: [id])
   investmentTransaction InvestmentTransaction? @relation("FinanceTransactionInvestmentTransaction", fields: [investmentTransactionId], references: [id])
+  householdContributions HouseholdContribution[] @relation("ContributionReceipt")
+  targetedContributions HouseholdContribution[] @relation("ContributionTarget")
   statementTransactions StatementTransaction[]
   cardPayments          CardPayment[]
   sharedTransaction     SharedTransaction?
@@ -489,6 +494,37 @@ model Transaction {
   @@index([investmentTransactionId])
   @@index([createdById])
   @@unique([clientRequestId])
+}
+
+model HouseholdContribution {
+  id                  String       @id @default(cuid())
+  householdId         String
+  createdById         String
+  monthKey            String
+  contributor         String
+  notes               String?
+  amount              Decimal      @db.Decimal(18, 2)
+  currency            CurrencyCode
+  receivedAt          DateTime
+  receiptId           String?
+  createdReceipt      Boolean      @default(false)
+  targetExpenseId     String?
+  directCategoryId    String?
+  directDescription   String?
+  voidedAt            DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  household       Household   @relation(fields: [householdId], references: [id])
+  createdBy       UserProfile @relation(fields: [createdById], references: [id])
+  receipt         Transaction? @relation("ContributionReceipt", fields: [receiptId], references: [id], onDelete: Restrict)
+  targetExpense   Transaction? @relation("ContributionTarget", fields: [targetExpenseId], references: [id], onDelete: Restrict)
+  directCategory  Category?    @relation(fields: [directCategoryId], references: [id], onDelete: Restrict)
+
+  @@index([householdId, createdById, monthKey, voidedAt])
+  @@index([receiptId])
+  @@index([targetExpenseId])
+  @@index([directCategoryId])
 }
 
 model SharedTransaction {

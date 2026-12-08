@@ -33,12 +33,12 @@ export async function GET(request: NextRequest) {
     const header = ["Fecha", "Tipo", "Descripción", "Categoría", "Cuenta", "Moneda", "Monto", "Notas"];
     const rows = items.map((t) => [
       t.occurredAt.toISOString().slice(0, 10),
-      typeLabels[t.type],
+      t.householdContributions.length ? "Aporte al hogar" : typeLabels[t.type],
       t.description ?? "",
       t.category?.name ?? "",
       t.account.name,
       t.currency,
-      t.type === "INCOME" ? Number(t.amount).toFixed(2) : `-${Number(t.amount).toFixed(2)}`,
+      t.type === "INCOME" || t.householdContributions.length ? Number(t.amount).toFixed(2) : `-${Number(t.amount).toFixed(2)}`,
       t.notes ?? "",
     ]);
 

@@ -46,6 +46,8 @@ import type { DashboardSummary } from "./types";
 import { getPeriodStatus } from "@/lib/period-status";
 import { argentinaMonthParts } from "@/lib/dates";
 
+import { HouseholdDashboardCard } from "@/components/household-contributions/household-costs";
+
 const ReportsClient = dynamic(
   () => import("@/app/(private)/reports/reports-client").then((m) => ({ default: m.ReportsClient })),
   { ssr: false },
@@ -180,6 +182,8 @@ export function DashboardClient({ householdId }: { householdId: string }) {
         isCurrentMonth={isCurrentMonth}
         periodStatus={periodStatus}
       />
+
+      <HouseholdDashboardCard monthKey={selectedMonth} totals={summary.householdCosts ?? []} />
 
       <div className="mb-5 grid gap-4 lg:grid-cols-2">
         {isCurrentMonth && <UpcomingCommitments householdId={householdId} monthKey={selectedMonth} />}

@@ -39,6 +39,7 @@ export type TransactionItem = {
   status: TransactionStatus;
   currency: CurrencyCode;
   amount: string;
+  householdContributions?: { id: string; monthKey: string }[];
   userShareAmount: string | null;
   isHouseholdPayment: boolean;
   description: string | null;

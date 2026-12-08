@@ -1,11 +1,13 @@
-import { type Prisma, TransactionType } from "@prisma/client";
+import { HouseholdKind, type Prisma, TransactionType } from "@prisma/client";
 import { ARGENTINA_TIME_ZONE, argentinaMonthStartUtc } from "@/lib/dates";
 import { prisma } from "../../lib/prisma";
 import type { MonthlyReportInput } from "../schemas/reports";
 import { assertHouseholdAccess } from "./households";
 import { filterCurrency, sumByCurrency } from "@/lib/finance/currency-safe";
 
-import { confirmedTransactionWhere, getConsumptionAmount, isConsumption } from "./consumption";
+import { confirmedTransactionWhere, excludingHouseholdReceipts, getConsumptionAmount, isConsumption } from "./consumption";
+
+import { getHouseholdAllocationMonths } from "./household-contributions";
 
 export async function getMonthlyReport(userProfileId: string, input: MonthlyReportInput) {
   await assertHouseholdAccess(userProfileId, input.householdId);
@@ -18,12 +20,13 @@ export async function getMonthlyReport(userProfileId: string, input: MonthlyRepo
   const [household, transactions, categoryTransactions] = await Promise.all([
     prisma.household.findUniqueOrThrow({
       where: { id: input.householdId },
-      select: { defaultCurrency: true },
+      select: { defaultCurrency: true, kind: true, createdById: true },
     }),
     prisma.transaction.findMany({
       where: {
         householdId: input.householdId,
         ...confirmedTransactionWhere,
+        ...excludingHouseholdReceipts,
         type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
         occurredAt: { gte: rangeStart, lt: rangeEnd },
       },
@@ -43,6 +46,15 @@ export async function getMonthlyReport(userProfileId: string, input: MonthlyRepo
       select: { currency: true, amount: true, isHouseholdPayment: true, userShareAmount: true, categoryId: true, category: { select: { id: true, name: true, color: true } } },
     }),
   ]);
+  const householdCosts = household.kind === HouseholdKind.PERSONAL && household.createdById === userProfileId
+    ? (await getHouseholdAllocationMonths(
+      { userProfileId, householdId: input.householdId },
+      monthSlots.map(({ year, month }) => `${year}-${String(month).padStart(2, "0")}`),
+    )).map(({ monthKey, totals }) => ({
+      monthKey,
+      totals: totals.map(({ items: _items, ...total }) => total),
+    }))
+    : [];
   const currency = household.defaultCurrency;
   const transactionTotalsByCurrency = sumByCurrency(transactions, (transaction) => transaction.currency, (transaction) => transaction.amount);
   const scopedTransactions = filterCurrency(transactions, currency, (transaction) => transaction.currency);
@@ -106,6 +118,7 @@ export async function getMonthlyReport(userProfileId: string, input: MonthlyRepo
     },
     trend,
     topCategories,
+    householdCosts,
   };
 }
 

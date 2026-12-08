@@ -15,6 +15,7 @@ const PRIVATE_PREFIXES = [
   "/recurring",
   "/reports",
   "/household",
+  "/home-costs",
   "/profile",
   "/settings",
   "/notifications",

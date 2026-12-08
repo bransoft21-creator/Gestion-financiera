@@ -343,9 +343,10 @@ function TransactionCard({
   onEdit: (transaction: TransactionItem) => void;
   onDelete: (transaction: TransactionItem) => void;
 }) {
+  const isHouseholdContribution = Boolean(transaction.householdContributions?.length);
   const Icon = transactionIcons[transaction.type];
-  const tone = getTransactionTone(transaction.type);
-  const signedAmount = getSignedAmount(transaction);
+  const tone = getTransactionTone(isHouseholdContribution ? "INCOME" : transaction.type);
+  const signedAmount = isHouseholdContribution ? Number(transaction.amount) : getSignedAmount(transaction);
   const displayAmount = getDisplayAmount(transaction);
   const isTransfer = transaction.type === "TRANSFER" || transaction.type === "CARD_PAYMENT";
 
@@ -388,7 +389,7 @@ function TransactionCard({
           </div>
 
           <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
-            <Badge className={`h-5 shrink-0 border-0 px-2 text-[11px] ${tone.badge}`}>{transactionTypeLabels[transaction.type]}</Badge>
+            <Badge className={`h-5 shrink-0 border-0 px-2 text-[11px] ${tone.badge}`}>{isHouseholdContribution ? "Aporte al hogar" : transactionTypeLabels[transaction.type]}</Badge>
             {transaction.status === "PENDING" && (
               <Badge className="h-5 shrink-0 border-amber-500/30 bg-amber-500/10 px-2 text-[11px] text-amber-400">Pendiente</Badge>
             )}
@@ -413,7 +414,7 @@ function TransactionCard({
             ) : null}
           </div>
         </div>
-        <Button
+        {!isHouseholdContribution && <Button
           type="button"
           variant="ghost"
           size="icon"
@@ -430,7 +431,7 @@ function TransactionCard({
           ) : (
             <Trash2 className="h-4 w-4" aria-hidden="true" />
           )}
-        </Button>
+        </Button>}
       </div>
     </article>
   );

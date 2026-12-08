@@ -9,13 +9,13 @@ import type { DashboardSummary } from "@/app/(private)/dashboard/types";
 type TxType = DashboardSummary["latestTransactions"][number]["type"];
 
 function txStyle(type: TxType) {
-  if (type === "INCOME") return { icon: "bg-emerald-500/10 text-emerald-400", amount: "text-emerald-400", prefix: "+" };
+  if (type === "INCOME" || type === "HOUSEHOLD_CONTRIBUTION") return { icon: "bg-emerald-500/10 text-emerald-400", amount: "text-emerald-400", prefix: "+" };
   if (type === "TRANSFER") return { icon: "bg-teal-500/10 text-teal-400", amount: "text-teal-400", prefix: "" };
   return { icon: "bg-rose-500/10 text-rose-400", amount: "text-rose-400", prefix: "−" };
 }
 
 function TxIcon({ type }: { type: TxType }) {
-  if (type === "INCOME") return <ArrowUpCircle className="h-[15px] w-[15px]" aria-hidden="true" />;
+  if (type === "INCOME" || type === "HOUSEHOLD_CONTRIBUTION") return <ArrowUpCircle className="h-[15px] w-[15px]" aria-hidden="true" />;
   if (type === "TRANSFER") return <ArrowRightLeft className="h-[15px] w-[15px]" aria-hidden="true" />;
   return <ArrowDownCircle className="h-[15px] w-[15px]" aria-hidden="true" />;
 }
@@ -58,7 +58,7 @@ export function RecentTransactions({
                 {tx.description ?? "Sin descripción"}
               </p>
               <p className="text-[11px] text-muted-foreground">
-                {tx.category?.name ?? "Sin categoría"} · {formatDate(tx.occurredAt)}
+                {tx.type === "HOUSEHOLD_CONTRIBUTION" ? "Aporte al hogar" : tx.category?.name ?? "Sin categoría"} · {formatDate(tx.occurredAt)}
               </p>
             </div>
             <p className={`shrink-0 text-[13px] font-semibold tabular-nums ${style.amount}`}>

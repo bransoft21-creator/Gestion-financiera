@@ -7,7 +7,7 @@ import { captureServerMessage } from "@/lib/observability/server";
 import { estimateTextTokens, recordAiUsage } from "@/server/services/ai-usage";
 import { traceAi, traceUserId } from "@/server/services/ai-trace";
 import { toFiniteNumber } from "./financial-ledger";
-import { confirmedTransactionWhere, getConsumptionAmount, isConsumption } from "./consumption";
+import { confirmedTransactionWhere, excludingHouseholdReceipts, getConsumptionAmount, isConsumption } from "./consumption";
 import { assertHouseholdAccess } from "./households";
 import { buildMonthlySystemPrompt } from "@/lib/ai/prompt-governance";
 import { getPeriodStatus } from "@/lib/period-status";
@@ -415,6 +415,7 @@ async function buildCompactInputForMonth(householdId: string, month: string) {
       where: {
         householdId,
         ...confirmedTransactionWhere,
+        ...excludingHouseholdReceipts,
         type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
         occurredAt: { gte: start, lt: end },
       },
@@ -425,6 +426,7 @@ async function buildCompactInputForMonth(householdId: string, month: string) {
       where: {
         householdId,
         ...confirmedTransactionWhere,
+        ...excludingHouseholdReceipts,
         type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
         occurredAt: { gte: previousStart, lt: previousEnd },
       },

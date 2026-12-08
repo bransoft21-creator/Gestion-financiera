@@ -13,7 +13,9 @@ import { getNavigationAwareness } from "./navigation-awareness";
 import { filterCurrency, sumByCurrency } from "@/lib/finance/currency-safe";
 import { syncLegacyCreditCards } from "./credit-cards";
 import { buildPeriodContext } from "@/lib/period-status";
-import { confirmedTransactionWhere, getConsumptionAmount, isConsumption } from "./consumption";
+import { confirmedTransactionWhere, excludingHouseholdReceipts, getConsumptionAmount, isConsumption } from "./consumption";
+
+import { getHouseholdAllocationMonths } from "./household-contributions";
 
 const chartColors = ["#f97316", "#ef4444", "#06b6d4", "#eab308", "#8b5cf6", "#14b8a6"];
 const activeTransactionWhere = {
@@ -22,6 +24,7 @@ const activeTransactionWhere = {
 } satisfies Prisma.TransactionWhereInput;
 
 const dashboardTransactionInclude = {
+  householdContributions: { select: { id: true }, take: 1 },
   account: {
     select: {
       id: true,
@@ -78,11 +81,13 @@ export async function getDashboardSummary(
     cardStatementsDue,
     openCardMovements,
     expenseCategories,
+    householdAllocations,
   ] = await Promise.all([
     prisma.transaction.findMany({
       where: {
         householdId,
         ...confirmedTransactionWhere,
+        ...excludingHouseholdReceipts,
         occurredAt: { gte: monthStart, lt: nextMonthStart },
         type: { in: [
           TransactionType.INCOME, TransactionType.EXPENSE,
@@ -97,7 +102,10 @@ export async function getDashboardSummary(
         householdId,
         ...activeTransactionWhere,
         occurredAt: { gte: monthStart, lt: nextMonthStart },
-        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.CARD_PAYMENT] },
+        OR: [
+          { type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.CARD_PAYMENT] } },
+          { householdContributions: { some: {} } },
+        ],
       },
       include: dashboardTransactionInclude,
       orderBy: { occurredAt: "desc" },
@@ -251,6 +259,7 @@ export async function getDashboardSummary(
       where: { householdId, type: "EXPENSE", deletedAt: null },
       select: { id: true, name: true, parentId: true },
     }),
+    getHouseholdAllocationMonths({ userProfileId, householdId }, [monthKey]),
   ]);
 
   const primaryCurrency = household.defaultCurrency;
@@ -467,6 +476,7 @@ export async function getDashboardSummary(
       },
       accountBalances: getAccountBalancesByCurrency(accounts),
     },
+    householdCosts: householdAllocations[0].totals.map(({ items: _items, categories: _categories, ...total }) => total),
     expensesByCategory,
     expenseCategoryDetails,
     latestTransactions: latestTransactions.map(serializeRecentTransaction),
@@ -519,7 +529,7 @@ export async function getDashboardSummary(
 function serializeRecentTransaction(transaction: DashboardTransaction) {
   return {
     id: transaction.id,
-    type: transaction.type,
+    type: transaction.householdContributions.length ? "HOUSEHOLD_CONTRIBUTION" : transaction.type,
     currency: transaction.currency,
     amount: toFiniteNumber(transaction.amount),
     description: transaction.description,

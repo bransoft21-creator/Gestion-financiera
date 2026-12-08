@@ -11,7 +11,7 @@ import type {
 import { assertHouseholdAccess } from "./households";
 
 import { monthlyRecurringAmount } from "@/lib/finance/recurring";
-import { confirmedTransactionWhere, getConsumptionAmount } from "./consumption";
+import { confirmedTransactionWhere, excludingHouseholdReceipts, getConsumptionAmount } from "./consumption";
 
 const SUGGESTION_HISTORY_MONTHS = 3;
 const MAX_SUGGESTIONS = 8;
@@ -176,6 +176,7 @@ export async function listBudgetSuggestions(userProfileId: string, input: Budget
       where: {
         householdId: input.householdId,
         deletedAt: null,
+        ...excludingHouseholdReceipts,
         occurredAt: { gte: suggestionWindow.start, lt: suggestionWindow.end },
       },
       select: {

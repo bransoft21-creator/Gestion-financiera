@@ -1,3 +1,4 @@
+import { excludingHouseholdReceipts } from "./consumption";
 /**
  * Activity Center — server-side service.
  * Manages persistent ActivityItem records: signals, AI insights, reminders, system events.
@@ -222,6 +223,7 @@ export async function upsertWeeklySignalActivities(params: {
         occurredAt: { gte: start, lte: end },
         status: "CONFIRMED",
         type: { in: ["INCOME", "EXPENSE", "CARD_PAYMENT"] },
+        ...excludingHouseholdReceipts,
         deletedAt: null,
         NOT: [
           { origin: TransactionOrigin.CARD_SUMMARY },
@@ -298,6 +300,7 @@ export async function upsertReminderActivities(params: {
       where: {
         householdId,
         type: "INCOME",
+        ...excludingHouseholdReceipts,
         status: "CONFIRMED",
         occurredAt: { gte: monthStart, lte: monthEnd },
         deletedAt: null,

@@ -12,6 +12,7 @@ const SECTION_LABELS: Record<string, string> = {
   "/transactions": "Movimientos",
   "/smart-import": "Importar extracto",
   "/copilot": "Copilot",
+  "/home-costs": "Hogar",
   "/household": "Historial compartido",
   "/notifications": "Actividad",
   "/budgets": "Plan del mes",

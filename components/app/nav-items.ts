@@ -7,6 +7,7 @@ import {
   Gauge,
   HandCoins,
   History,
+  House,
   Landmark,
   LineChart,
   ScanLine,
@@ -32,6 +33,13 @@ export const navItems = [
     icon: CircleDollarSign,
     tier: "core",
     mobile: "primary",
+  },
+  {
+    href: "/home-costs",
+    label: "Hogar",
+    shortLabel: "Hogar",
+    icon: House,
+    tier: "core",
   },
   {
     href: "/smart-import",

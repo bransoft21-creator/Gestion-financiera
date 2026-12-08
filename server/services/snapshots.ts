@@ -5,7 +5,7 @@ import { assertHouseholdAccess } from "./households";
 import { computeFinancialHealth, computeRealLiabilitySummary, toFiniteNumber } from "./financial-ledger";
 import { traceFinancialSource } from "./financial-debug";
 import { filterCurrency } from "@/lib/finance/currency-safe";
-import { confirmedTransactionWhere, getConsumptionAmount, isConsumption } from "./consumption";
+import { confirmedTransactionWhere, excludingHouseholdReceipts, getConsumptionAmount, isConsumption } from "./consumption";
 
 export async function captureMonthlySnapshot(
   userProfileId: string,
@@ -35,6 +35,7 @@ export async function captureMonthlySnapshot(
         where: {
           householdId,
           ...confirmedTransactionWhere,
+          ...excludingHouseholdReceipts,
           occurredAt: { gte: monthStart, lt: nextMonthStart },
           type: { in: [TransactionType.INCOME, TransactionType.EXPENSE] },
         },

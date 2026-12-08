@@ -19,6 +19,7 @@ import {
   getDebtPaymentAmountError,
   toFiniteNumber,
 } from "./financial-ledger";
+import { excludingHouseholdReceipts } from "./consumption";
 import { assertHouseholdAccess } from "./households";
 
 // ---------------------------------------------------------------------------
@@ -212,6 +213,7 @@ export async function listTransactions(
     amount: input.amount,
     categoryId: await getCategoryFilter(input.householdId, input.categoryId, input.scope),
     type: input.scope ? TransactionType.EXPENSE : input.type,
+    ...(input.type === TransactionType.INCOME ? excludingHouseholdReceipts : {}),
     status: input.status ?? { not: TransactionStatus.CANCELED },
     expenseType: input.expenseType,
     paymentMethod: input.paymentMethod,
@@ -233,7 +235,7 @@ export async function listTransactions(
   const INCOME_TYPES = new Set(["INCOME", "PERSONAL_LOAN_RETURN"]);
   const EXPENSE_TYPES = new Set(["EXPENSE", "DEBT_PAYMENT", "GOAL_CONTRIBUTION", "INVESTMENT"]);
 
-  const [items, groupedTotals] = await Promise.all([
+  const [items, groupedTotals, receiptCount] = await Promise.all([
     prisma.transaction.findMany({
       where,
       include: transactionInclude,
@@ -246,10 +248,13 @@ export async function listTransactions(
       ? Promise.resolve(null)
       : prisma.transaction.groupBy({
           by: ["type", "currency"],
-          where,
+          where: { ...where, ...excludingHouseholdReceipts },
           _sum: { amount: true },
           _count: { id: true },
         }),
+    input.cursor || (input.type && input.type !== TransactionType.ADJUSTMENT) || input.scope
+      ? Promise.resolve(0)
+      : prisma.transaction.count({ where: { ...where, householdContributions: { some: {} } } }),
   ]);
 
   const hasMore = items.length > input.limit;
@@ -258,7 +263,7 @@ export async function listTransactions(
   type CurrencyTotals = { income: number; expenses: number };
   let totals: { byCurrency: Record<string, CurrencyTotals>; count: number } | null = null;
   if (groupedTotals) {
-    let count = 0;
+    let count = receiptCount;
     const byCurrency: Record<string, CurrencyTotals> = {};
     for (const row of groupedTotals) {
       count += row._count.id;
@@ -284,6 +289,7 @@ export async function updateTransaction(
   transactionId: string,
   input: UpdateTransactionInput,
   db?: Prisma.TransactionClient,
+  manageHouseholdReceipt = false,
 ) {
   await assertHouseholdAccess(userProfileId, input.householdId, db);
   if (input.sharedHouseholdId !== undefined || input.splitConfig !== undefined) {
@@ -301,7 +307,7 @@ export async function updateTransaction(
     });
 
     if (!current) throw new NotFoundError("Transaction not found");
-    await assertTransactionCanBeChanged(tx, transactionId);
+    await assertTransactionCanBeChanged(tx, transactionId, manageHouseholdReceipt);
     if (current.type === TransactionType.CARD_PAYMENT) {
       throw new ApiError(409, "Revisá este pago desde el resumen de la tarjeta.");
     }
@@ -584,6 +590,7 @@ export async function exportTransactions(
       accountId: input.accountId,
       categoryId: await getCategoryFilter(input.householdId, input.categoryId, input.scope),
       type: input.scope ? TransactionType.EXPENSE : input.type,
+      ...(input.type === TransactionType.INCOME ? excludingHouseholdReceipts : {}),
       status: input.status ?? { not: TransactionStatus.CANCELED },
       expenseType: input.expenseType,
       paymentMethod: input.paymentMethod,
@@ -622,6 +629,7 @@ export async function deleteTransaction(
   transactionId: string,
   householdId: string,
   db?: Prisma.TransactionClient,
+  manageHouseholdReceipt = false,
 ) {
   await assertHouseholdAccess(userProfileId, householdId, db);
 
@@ -632,7 +640,7 @@ export async function deleteTransaction(
     });
 
     if (!current) throw new NotFoundError("Transaction not found");
-    await assertTransactionCanBeChanged(tx, transactionId);
+    await assertTransactionCanBeChanged(tx, transactionId, manageHouseholdReceipt);
     if (current.type === TransactionType.CARD_PAYMENT) {
       throw new ApiError(409, "Revisá este pago desde el resumen de la tarjeta.");
     }
@@ -718,6 +726,11 @@ async function applyAccountLinkedDebtCharge(
 // ---------------------------------------------------------------------------
 
 const transactionInclude = {
+  householdContributions: {
+    select: { id: true, monthKey: true },
+    orderBy: [{ voidedAt: { sort: "asc", nulls: "first" } }, { createdAt: "desc" }],
+    take: 1,
+  },
   statementTransactions: { where: { deletedAt: null }, select: { statementId: true } },
   account: true,
   transferAccount: true,
@@ -741,7 +754,7 @@ const transactionInclude = {
       },
     },
   },
-} as const;
+} satisfies Prisma.TransactionInclude;
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -770,7 +783,17 @@ export async function lockTransaction(tx: Prisma.TransactionClient, householdId:
   await tx.$queryRaw`SELECT "id" FROM "Transaction" WHERE "id" = ${transactionId} AND "householdId" = ${householdId} FOR UPDATE`;
 }
 
-export async function assertTransactionCanBeChanged(tx: Prisma.TransactionClient, transactionId: string) {
+export async function assertTransactionCanBeChanged(
+  tx: Prisma.TransactionClient,
+  transactionId: string,
+  manageHouseholdReceipt = false,
+) {
+  if (!manageHouseholdReceipt && await tx.householdContribution.findFirst({
+    where: { receiptId: transactionId },
+    select: { id: true },
+  })) {
+    throw new ApiError(409, "Gestioná este abono desde Hogar.");
+  }
   const [statement, cardPayment, recurring, agreement] = await Promise.all([
     tx.statementTransaction.findFirst({ where: { transactionId, deletedAt: null }, select: { id: true } }),
     tx.cardPayment.findFirst({ where: { transactionId, deletedAt: null }, select: { id: true } }),

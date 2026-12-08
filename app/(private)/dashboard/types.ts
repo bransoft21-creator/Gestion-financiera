@@ -1,3 +1,4 @@
+import type { HouseholdMonthSummary } from "@/server/services/household-allocation";
 import type { ExpenseCategoryChartItem } from "@/components/dashboard/expense-category-chart";
 import type { NavigationAwareness } from "@/lib/navigation-awareness";
 import type { ExpenseScope } from "@/lib/expense-scope";
@@ -87,6 +88,7 @@ export type DashboardSummary = {
       hasEarlyLargeFixed: boolean;
     };
   };
+  householdCosts: HouseholdMonthSummary[];
   expensesByCategory: ExpenseCategoryChartItem[];
   expenseCategoryDetails: Array<{
     id: string;

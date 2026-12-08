@@ -6,6 +6,10 @@ export const confirmedTransactionWhere = {
   status: TransactionStatus.CONFIRMED,
 } satisfies Prisma.TransactionWhereInput;
 
+export const excludingHouseholdReceipts = {
+  householdContributions: { none: {} },
+} satisfies Prisma.TransactionWhereInput;
+
 export function getConsumptionAmount(transaction: {
   amount: Prisma.Decimal | number;
   isHouseholdPayment: boolean;
